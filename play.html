@@ -53,7 +53,7 @@
 // Wide layout for a big window, tall layout for a narrow side pane.
 const LAYOUTS = {
   wide: {
-    W: 1200, H: 860, street: { axis: 'h', at: 400, from: 95, to: 1170 }, mail: [95, 400],
+    W: 1200, H: 914, street: { axis: 'h', at: 400, from: 95, to: 1170 }, mail: [95, 400],
     // The Toolshed takes the corner under the HUD, where a building has no room to grow.
     desk: [600, 290], other: [190, 175], mcp: [420, 175], edit: [800, 175], read: [1020, 175],
     bash: [250, 610], agent: [600, 610], web: [880, 610], cafe: [1080, 610],
@@ -102,7 +102,7 @@ function useLayout(name) {
     st.cap = Math.max(0, Math.min(GROW_MAX, ...blocks.filter((b) => b.y1 <= top && b.x0 < st.x + 68 && st.x - 68 < b.x1).map((b) => top - b.y1 - 10)));
   }
   const g = STATIONS.agent; // the agent tree hangs in the open ground under the garage
-  TREE = name === 'wide' ? { x0: 140, x1: 1000, y0: g.y + 40, y1: H - 6 } : { x0: STREET.at + 30, x1: W - 6, y0: g.y + 40, y1: H - 6 };
+  TREE = name === 'wide' ? { x0: 140, x1: 1000, y0: g.y + 56, y1: H - 6 } : { x0: STREET.at + 24, x1: W - 6, y0: g.y + 56, y1: H - 6 };
   cam = { z: 1, x: W / 2, y: H / 2 };
   stars = Array.from({ length: 40 }, () => ({ x: Math.random() * W, y: Math.random() * H, p: Math.random() * 6 }));
 }
@@ -939,7 +939,7 @@ function shade(hex, amt) {
 
 // Agents in town hang on a tree under the Agent garage: a branch per workflow phase, per agent that starts its own
 // agents, or for the agents Claude starts itself; one seat per agent. Resting agents sit in their seat, away ones leave it empty.
-const SEAT_W = 86, SEAT_H = 80, BRANCH_H = 34; // a seat fits a courier and its two label lines
+const SEAT_W = 92, SEAT_H = 94, KNOT_H = 52; // a seat fits a courier with its two label lines; KNOT_H: shelf top to the first seats
 let tree = [];
 function layoutTree() {
   const groups = new Map(), first = (c) => idx.laneFirst.get(c.key) || 0;
@@ -956,25 +956,28 @@ function layoutTree() {
     groups.get(key).seats.push(c);
   }
   // Shelf packing: groups side by side, a new shelf when the row is full; seats past the bottom stay at the door.
-  const span = TREE.x1 - TREE.x0, maxCols = Math.max(1, Math.floor(span / SEAT_W));
+  // Each group is a little file tree: its knot, a line down its left side, a rail per row of seats.
+  const maxCols = Math.max(1, Math.floor((TREE.x1 - TREE.x0 - 24) / SEAT_W));
   let x = TREE.x0, y = TREE.y0, shelfH = 0, shelf = [];
   tree = [];
   // Slide the finished shelf under the garage, as far as the tree's ground allows.
   const centre = () => {
-    const used = x - 10 - TREE.x0, dx = Math.min(Math.max(STATIONS.agent.x - used / 2, TREE.x0), TREE.x1 - used) - TREE.x0;
-    for (const gr of shelf) { gr.x += dx; for (const c of gr.seats) c.seat.x += dx; }
+    const used = x - 16 - TREE.x0, dx = Math.min(Math.max(STATIONS.agent.x - used / 2, TREE.x0), TREE.x1 - used) - TREE.x0;
+    for (const gr of shelf) { gr.left += dx; for (const c of gr.seats) c.seat.x += dx; }
     shelf = [];
   };
   for (const gr of groups.values()) {
-    const cols = Math.min(gr.seats.length, maxCols, 4), rows = Math.ceil(gr.seats.length / cols), w = cols * SEAT_W;
-    if (x + w > TREE.x1) { centre(); x = TREE.x0; y += shelfH; shelfH = 0; }
-    const fit = Math.max(0, Math.floor((TREE.y1 - y - BRANCH_H) / SEAT_H)) * cols; // seats that fit above the bottom
-    if (!fit) continue;
-    gr.x = x + w / 2; gr.y = y + 12;
-    gr.seats = gr.seats.slice(0, fit);
-    gr.seats.forEach((c, i) => { c.seat = { x: x + (i % cols) * SEAT_W + SEAT_W / 2, y: y + BRANCH_H + Math.floor(i / cols) * SEAT_H + 22 }; });
+    const cols = Math.min(gr.seats.length, maxCols, 4), w = 24 + cols * SEAT_W;
+    if (x + w > TREE.x1 && shelf.length) { centre(); x = TREE.x0; y += shelfH; shelfH = 0; }
+    const rowsFit = Math.max(0, Math.floor((TREE.y1 - y - KNOT_H) / SEAT_H));
+    if (!rowsFit) continue;
+    gr.seats = gr.seats.slice(0, rowsFit * cols);
+    const rows = Math.ceil(gr.seats.length / cols);
+    gr.left = x; gr.top = y;
+    gr.rails = Array.from({ length: rows }, (_, r) => y + KNOT_H + r * SEAT_H - 2);
+    gr.seats.forEach((c, i) => { c.seat = { x: x + 24 + (i % cols) * SEAT_W + SEAT_W / 2, y: y + KNOT_H + Math.floor(i / cols) * SEAT_H + 40, row: Math.floor(i / cols) }; });
     tree.push(gr); shelf.push(gr);
-    x += w + 10; shelfH = Math.max(shelfH, BRANCH_H + Math.min(rows, fit / cols) * SEAT_H);
+    x += w + 16; shelfH = Math.max(shelfH, KNOT_H + rows * SEAT_H);
   }
   centre();
 }
@@ -988,35 +991,53 @@ function climbToSeat(c, dt) {
 
 function drawTree(t) {
   if (!tree.length) return;
-  const g = STATIONS.agent, root = { x: g.x, y: g.y + 32 };
+  const g = STATIONS.agent, gx = g.x, gy = g.y + 32;
   ctx.save();
-  ctx.lineCap = 'round';
+  ctx.lineCap = 'round'; ctx.lineJoin = 'round'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+  ctx.font = '700 12px system-ui';
+  for (const gr of tree) { gr.text = `${gr.label} · ${gr.seats.length}`; gr.pw = ctx.measureText(gr.text).width + 22; gr.kx = gr.left + gr.pw / 2; gr.ky = gr.top + 24; }
+  // The trunk: straight down from the garage, a rail along each shelf, a drop to each knot.
+  // shortcut: a lower shelf's trunk passes behind the shelf above it, fine while one shelf is the usual case.
+  const shelves = new Map();
+  for (const gr of tree) { if (!shelves.has(gr.top)) shelves.set(gr.top, []); shelves.get(gr.top).push(gr); }
+  ctx.strokeStyle = g.color; ctx.lineWidth = 3;
+  ctx.beginPath(); ctx.moveTo(gx, gy); ctx.lineTo(gx, Math.max(...shelves.keys()) + 4);
+  for (const [top, grs] of shelves) {
+    const xs = grs.map((gr) => gr.kx).concat(gx);
+    ctx.moveTo(Math.min(...xs), top + 4); ctx.lineTo(Math.max(...xs), top + 4);
+    for (const gr of grs) { ctx.moveTo(gr.kx, top + 4); ctx.lineTo(gr.kx, gr.ky - 11); }
+  }
+  ctx.stroke();
   for (const gr of tree) {
-    // branch from the garage to the group's knot
-    ctx.strokeStyle = g.color + '99'; ctx.lineWidth = 4;
-    ctx.beginPath(); ctx.moveTo(root.x, root.y); ctx.bezierCurveTo(root.x, gr.y - 10, gr.x, root.y + 4, gr.x, gr.y - 9); ctx.stroke();
+    const tx = gr.left + 12;
+    // the group's own line down its left side, and a rail to each row of seats
+    ctx.strokeStyle = gr.color + 'cc'; ctx.lineWidth = 2;
+    ctx.beginPath(); ctx.moveTo(tx, gr.ky + 11); ctx.lineTo(tx, gr.rails[gr.rails.length - 1]);
+    gr.rails.forEach((ry, r) => { const row = gr.seats.filter((c) => c.seat.row === r); ctx.moveTo(tx, ry); ctx.lineTo(row[row.length - 1].seat.x, ry); });
+    ctx.stroke();
     for (const c of gr.seats) {
       const s = c.seat, home = c.at === c.home && !c.job && !c.out, busy = home && !c.walking;
-      // twig to the seat; it carries a flowing dash while its agent works there
-      ctx.strokeStyle = gr.color + (c.out ? '33' : '88'); ctx.lineWidth = 2;
-      ctx.setLineDash(busy ? [5, 5] : []); ctx.lineDashOffset = -t * 20;
-      ctx.beginPath(); ctx.moveTo(gr.x, gr.y + 9); ctx.quadraticCurveTo(s.x, gr.y + 12, s.x, s.y - 40); ctx.stroke();
+      // a drop to the seat; it carries a flowing dash while its agent works there
+      ctx.strokeStyle = gr.color + (c.out ? '44' : 'cc'); ctx.lineWidth = 2;
+      ctx.setLineDash(busy ? [5, 4] : []); ctx.lineDashOffset = -t * 20;
+      ctx.beginPath(); ctx.moveTo(s.x, gr.rails[s.row]); ctx.lineTo(s.x, s.y + 9); ctx.stroke();
       ctx.setLineDash([]);
       // the perch
       ctx.globalAlpha = c.out ? c.alpha : 1;
-      ctx.fillStyle = shade(c.color.length === 7 ? c.color : '#888888', -60); ctx.beginPath(); ctx.ellipse(s.x, s.y + 15, 22, 5, 0, 0, Math.PI * 2); ctx.fill();
-      ctx.strokeStyle = c.color; ctx.lineWidth = 1.5; ctx.setLineDash(home || c.out ? [] : [3, 3]); ctx.stroke(); ctx.setLineDash([]);
-      ctx.font = '12px system-ui'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-      if (c.out) { ctx.fillStyle = '#3fd68f'; ctx.fillText('✓', s.x, s.y + 2); }
-      else if (!home) { ctx.fillStyle = '#aab2c0'; ctx.fillText(c.job && c.job.call ? '🚚' : '🚶', s.x, s.y + 2); } // out on a trip
+      ctx.fillStyle = shade(c.color, -70); ctx.beginPath(); ctx.ellipse(s.x, s.y + 15, 24, 6, 0, 0, Math.PI * 2); ctx.fill();
+      ctx.strokeStyle = c.color; ctx.lineWidth = 2; ctx.setLineDash(home || c.out ? [] : [4, 3]); ctx.stroke(); ctx.setLineDash([]);
+      if (c.out) { ctx.font = '700 16px system-ui'; ctx.fillStyle = '#3fd68f'; ctx.fillText('✓', s.x, s.y - 4); }
+      else if (!home) { // away on a trip: the seat keeps its name
+        ctx.font = '16px system-ui, "Apple Color Emoji"'; ctx.fillText(c.job && c.job.call ? '🚚' : '🚶', s.x, s.y - 4);
+        ctx.font = '600 10px system-ui'; ctx.fillStyle = '#8a93a6'; ctx.fillText(clip(c.label, 14), s.x, s.y + 30);
+      }
       ctx.globalAlpha = 1;
     }
-    // the knot, with the group's name
-    ctx.font = '600 10px system-ui'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-    const w = ctx.measureText(gr.label).width + 14;
-    ctx.fillStyle = '#151a23'; roundRect(gr.x - w / 2, gr.y - 9, w, 18, 9); ctx.fill();
-    ctx.strokeStyle = gr.color; ctx.lineWidth = 1.5; ctx.stroke();
-    ctx.fillStyle = '#e6e9ef'; ctx.fillText(gr.label, gr.x, gr.y);
+    // the knot, with the group's name and size
+    ctx.font = '700 12px system-ui';
+    ctx.fillStyle = '#151a23'; roundRect(gr.left, gr.ky - 11, gr.pw, 22, 11); ctx.fill();
+    ctx.strokeStyle = gr.color; ctx.lineWidth = 2; ctx.stroke();
+    ctx.fillStyle = '#e6e9ef'; ctx.fillText(gr.text, gr.kx, gr.ky + 0.5);
   }
   ctx.restore();
 }
