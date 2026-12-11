@@ -1,0 +1,289 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>claude-viz</title>
+<style>
+  :root {
+    --bg: #0d1017; --panel: #151a23; --line: #232a36; --text: #e6e9ef; --dim: #8a93a6;
+    --read: #5b9cff; --edit: #f5b83d; --bash: #3fd68f; --agent: #b77cff; --web: #ff6fa8; --mcp: #2fd3d3; --other: #8a93a6;
+    --you: #ffd84d; --err: #ff5c5c;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text); font: 13px/1.4 ui-sans-serif, -apple-system, sans-serif; }
+  header { display: flex; flex-wrap: wrap; align-items: center; gap: 14px; padding: 12px 18px; border-bottom: 1px solid var(--line); }
+  h1 { font-size: 15px; margin: 0; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .dot { width: 10px; height: 10px; border-radius: 50%; background: var(--dim); flex: none; }
+  .dot.live { background: var(--bash); box-shadow: 0 0 0 0 var(--bash); animation: ping 1.6s infinite; }
+  @keyframes ping { 70% { box-shadow: 0 0 0 8px transparent; } 100% { box-shadow: 0 0 0 0 transparent; } }
+  .dim { color: var(--dim); }
+  header .grow { flex: 1; min-width: 240px; }
+  select, input[type=range] { background: var(--panel); color: var(--text); border: 1px solid var(--line); border-radius: 6px; padding: 4px 6px; }
+  label { color: var(--dim); display: flex; gap: 6px; align-items: center; }
+  #now { padding: 8px 18px; border-bottom: 1px solid var(--line); min-height: 34px; font-family: ui-monospace, monospace; font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  #stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(120px, 1fr)); gap: 1px; background: var(--line); border-bottom: 1px solid var(--line); }
+  .stat { background: var(--bg); padding: 10px 18px; }
+  .stat b { display: block; font-size: 20px; font-weight: 600; font-variant-numeric: tabular-nums; }
+  .stat span { color: var(--dim); font-size: 11px; text-transform: uppercase; letter-spacing: .05em; }
+  #timeline { display: grid; grid-template-columns: 190px 1fr; border-bottom: 1px solid var(--line); }
+  #labels > div, #tracks > div.row { border-bottom: 1px solid var(--line); }
+  #labels > div { padding: 0 10px 0 18px; display: flex; flex-direction: column; justify-content: center; overflow: hidden; }
+  #labels .name { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  #labels .sub { color: var(--dim); font-size: 11px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  #scroll { overflow-x: auto; position: relative; }
+  #tracks { position: relative; }
+  .row { position: relative; }
+  .bar { position: absolute; height: 12px; border-radius: 3px; min-width: 3px; cursor: pointer; opacity: .9; }
+  .bar:hover, .bar.sel { opacity: 1; outline: 2px solid var(--text); z-index: 2; }
+  .bar.lost { opacity: .35; }
+  .bar.err { box-shadow: inset 0 0 0 2px var(--err); }
+  .bar.run { background-image: repeating-linear-gradient(45deg, rgba(255,255,255,.25) 0 6px, transparent 6px 12px); background-size: 17px 17px; animation: slide 0.6s linear infinite; }
+  @keyframes slide { to { background-position: 17px 0; } }
+  .mark { position: absolute; top: 50%; cursor: pointer; transform: translate(-50%, -50%); }
+  .mark.you { width: 11px; height: 11px; background: var(--you); transform: translate(-50%, -50%) rotate(45deg); }
+  .mark.said { width: 7px; height: 7px; border-radius: 50%; background: var(--text); opacity: .7; }
+  .mark:hover, .mark.sel { outline: 2px solid var(--text); }
+  .gap { position: absolute; top: 0; bottom: 0; background: repeating-linear-gradient(90deg, var(--line) 0 2px, transparent 2px 6px); pointer-events: none; }
+  .gap span { position: absolute; top: 2px; left: 50%; transform: translateX(-50%); font-size: 10px; color: var(--dim); background: var(--bg); padding: 0 3px; white-space: nowrap; }
+  .nowline { position: absolute; top: 0; bottom: 0; width: 2px; background: var(--bash); opacity: .6; pointer-events: none; }
+  .read { background: var(--read); } .edit { background: var(--edit); } .bash { background: var(--bash); }
+  .agent { background: var(--agent); } .web { background: var(--web); } .mcp { background: var(--mcp); } .other { background: var(--other); }
+  #legend { display: flex; gap: 14px; padding: 8px 18px; border-bottom: 1px solid var(--line); color: var(--dim); font-size: 12px; flex-wrap: wrap; }
+  #legend i { display: inline-block; width: 10px; height: 10px; border-radius: 2px; margin-right: 5px; vertical-align: -1px; }
+  #bottom { display: grid; grid-template-columns: 1fr 1fr 1.4fr; gap: 1px; background: var(--line); min-height: 320px; }
+  #bottom > section { background: var(--bg); padding: 14px 18px; overflow: auto; max-height: 460px; }
+  h2 { font-size: 11px; text-transform: uppercase; letter-spacing: .06em; color: var(--dim); margin: 0 0 10px; font-weight: 600; }
+  .hrow { display: grid; grid-template-columns: 1fr auto; gap: 8px; align-items: center; margin-bottom: 6px; }
+  .hrow .track { grid-column: 1 / -1; height: 4px; background: var(--panel); border-radius: 2px; overflow: hidden; }
+  .hrow .track div { height: 100%; }
+  .file { display: flex; justify-content: space-between; gap: 10px; padding: 3px 0; font-family: ui-monospace, monospace; font-size: 12px; }
+  .file .p { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; direction: rtl; text-align: left; }
+  .file .c { white-space: nowrap; color: var(--dim); }
+  .file .c b { font-weight: 600; }
+  pre { white-space: pre-wrap; word-break: break-word; background: var(--panel); padding: 10px; border-radius: 6px; font-size: 12px; margin: 6px 0 12px; max-height: 300px; overflow: auto; }
+  #tip { position: fixed; pointer-events: none; background: #000d; border: 1px solid var(--line); padding: 6px 9px; border-radius: 6px; font-size: 12px; max-width: 420px; display: none; z-index: 10; }
+  #tip code { font-family: ui-monospace, monospace; color: var(--dim); display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  #ctx { height: 64px; display: block; }
+  .empty { color: var(--dim); padding: 30px 18px; }
+</style>
+</head>
+<body>
+<header>
+  <div class="dot" id="live"></div>
+  <div class="grow"><h1 id="title">claude-viz</h1><div class="dim" id="subtitle"></div></div>
+  <a href="/play" style="color:var(--agent)">Playground →</a>
+  <select id="session"></select>
+  <label>zoom <input type="range" id="zoom" min="1" max="20" value="1"></label>
+</header>
+<div id="now" class="dim">Connecting…</div>
+<div id="stats"></div>
+<div id="legend"></div>
+<div id="timeline">
+  <div id="labels"></div>
+  <div id="scroll"><div id="tracks"></div></div>
+</div>
+<div id="bottom">
+  <section><h2>Tool mix</h2><div id="mix"></div></section>
+  <section><h2>Files touched</h2><div id="files"></div></section>
+  <section><h2>Details</h2><div id="detail" class="dim">Click a bar or marker.</div></section>
+</div>
+<div id="tip"></div>
+<script src="/model.js"></script>
+<script src="/client.js"></script>
+<script>
+const CATS = ['read', 'edit', 'bash', 'agent', 'web', 'mcp', 'other'];
+const ROW = 16, CHAT_H = 26, CTX_H = 64;
+let models = new Map(), choice = ALL, es = null, selected = null, dirty = true, follow = true;
+
+$('legend').innerHTML = CATS.map((c) => `<span><i class="${c}"></i>${c}</span>`).join('')
+  + '<span><i style="background:var(--you);transform:rotate(45deg)"></i>you</span><span><i style="background:var(--text);border-radius:50%"></i>Claude replied</span>';
+
+function connect(s) {
+  if (es) es.close();
+  choice = s; models = new Map(); selected = null; dirty = true;
+  $('detail').textContent = 'Click a bar or marker.';
+  $('now').textContent = 'Connecting…';
+  es = openStream(s, {
+    onReset: () => { models = new Map(); dirty = true; },
+    onEvent: (ev) => { applyTo(models, ev); dirty = true; },
+    onError: () => { $('now').textContent = 'Disconnected from server — reconnecting…'; },
+  });
+}
+
+$('session').onchange = (e) => connect(sessionFromValue(e.target.value));
+$('zoom').oninput = () => { dirty = true; };
+$('scroll').onscroll = () => { const el = $('scroll'); follow = el.scrollLeft + el.clientWidth >= el.scrollWidth - 4; };
+
+function laneLabel(m, l, now) {
+  if (l.id === 'main') return { name: 'Main', sub: m.model || '' };
+  const kind = l.meta.inWorkflowRun ? `workflow · ${l.meta.workflowPhase || l.meta.workflowRun}` : l.meta.agentType || 'agent';
+  return { name: l.meta.description || l.id, sub: `${kind}${laneRunning(m, l, now) ? ' · running' : ''}` };
+}
+
+function render() {
+  const now = Date.now();
+  const multi = choice === ALL;
+  // Sessions with any activity, most recent first.
+  const list = [...models.values()].filter((m) => m.last).sort((a, b) => b.last - a.last);
+  const calls = list.flatMap((m) => [...m.calls.values()].map((c) => ({ m, c })));
+  const running = calls.filter(({ m, c }) => isRunning(m, c, now)).sort((a, b) => a.c.start - b.c.start);
+  const lastAt = Math.max(0, ...list.map((m) => m.last));
+  const live = running.length > 0 || now - lastAt < 30000;
+  $('live').className = 'dot' + (live ? ' live' : '');
+  $('title').textContent = multi ? 'All active sessions' : list[0] ? sessionTitle(list[0]) : 'Untitled session';
+  $('subtitle').textContent = multi ? `${list.length} session${list.length === 1 ? '' : 's'} with activity in the last 30 min`
+    : list[0] ? `${list[0].model || ''} · last activity ${ago(list[0].last)}` : '';
+
+  const who = (m) => (multi ? `<span class="dim">${esc(sessionTitle(m))} ·</span> ` : '');
+  const cur = running[running.length - 1];
+  const lastReply = list.flatMap((m) => m.replies.filter((r) => r.lane === 'main').map((r) => ({ m, r }))).sort((a, b) => a.r.t - b.r.t).pop();
+  $('now').innerHTML = cur
+    ? `${who(cur.m)}<span style="color:var(--${cur.c.cat})">▶ ${esc(cur.c.name)}</span> ${esc(summary(cur.c))} <span class="dim">· ${fmtDur(now - cur.c.start)}</span>`
+    : lastReply ? `${who(lastReply.m)}<span class="dim">Claude: ${esc(lastReply.r.text.replace(/\s+/g, ' ').slice(0, 240))}</span>`
+    : '<span class="dim">Waiting for activity…</span>';
+
+  const spans = calls.map(({ m, c }) => [c.start, endOf(m, c, now)])
+    .concat(list.flatMap((m) => m.prompts.map((p) => [p.t, p.t]).concat(m.replies.map((r) => [r.t, r.t]))));
+  if (running.length) spans.push([now, now]);
+  if (!spans.length) {
+    $('stats').innerHTML = ''; $('labels').innerHTML = ''; $('tracks').innerHTML = '<div class="empty">No activity yet.</div>';
+    return;
+  }
+
+  const scroll = $('scroll');
+  const width = Math.max(200, (scroll.clientWidth - 20) * Number($('zoom').value));
+  const sc = timeScale(spans, width);
+  const x = (t) => 10 + sc.x(t);
+  const usage = list.flatMap((m) => [...m.usage.values()]);
+  const subagentCount = list.reduce((n, m) => n + m.lanes.size - 1, 0);
+  const mainUsage = list[0] ? [...list[0].usage.values()].filter((u) => u.lane === 'main') : [];
+
+  const stats = [
+    ['Tool calls', calls.length], ['Running', running.length], ['Errors', calls.filter(({ c }) => c.error).length],
+    ['Subagents', subagentCount], ['Output tokens', fmtNum(usage.reduce((n, u) => n + u.out, 0))],
+    multi ? ['Sessions', list.length] : ['Context now', mainUsage.length ? fmtNum(mainUsage[mainUsage.length - 1].ctx) : '–'],
+    ['Active time', fmtDur(sc.active)],
+  ];
+  $('stats').innerHTML = stats.map(([k, v]) => `<div class="stat"><b>${v}</b><span>${k}</span></div>`).join('');
+
+  // Per session: a chat row (its title in "all" mode), the main lane, then each subagent and workflow agent.
+  let labels = '', tracks = '';
+  for (const m of list) {
+    const key = (k) => `${m.sid}|${k}`;
+    const sel = (k) => (selected === key(k) ? ' sel' : '');
+    labels += multi
+      ? `<div style="height:${CHAT_H + 8}px;background:var(--panel)"><span class="name"><b>${esc(sessionTitle(m))}</b></span></div>`
+      : `<div style="height:${CHAT_H}px"><span class="name">Chat</span></div>`;
+    tracks += `<div class="row" style="height:${multi ? CHAT_H + 8 : CHAT_H}px${multi ? ';background:var(--panel)' : ''}">`
+      + m.prompts.map((p, i) => `<div class="mark you${sel('p' + i)}" data-k="${key('p' + i)}" style="left:${x(p.t)}px"></div>`).join('')
+      + m.replies.map((r, i) => (r.lane === 'main' ? `<div class="mark said${sel('r' + i)}" data-k="${key('r' + i)}" style="left:${x(r.t)}px"></div>` : '')).join('')
+      + '</div>';
+    for (const l of m.lanes.values()) {
+      if (!l.calls.length && l.id !== 'main') continue;
+      const rows = stackRows(l.calls, (c) => endOf(m, c, now));
+      const h = Math.max(1, Math.max(0, ...rows) + 1) * ROW + 8;
+      const lab = laneLabel(m, l, now);
+      labels += `<div style="height:${h}px"><span class="name">${esc(lab.name)}</span><span class="sub">${esc(lab.sub)}</span></div>`;
+      tracks += `<div class="row" style="height:${h}px">` + l.calls.map((c, i) => {
+        const left = x(c.start), w = x(endOf(m, c, now)) - left;
+        const cls = `bar ${c.cat}${isRunning(m, c, now) ? ' run' : ''}${c.lost || c.end == null ? ' lost' : ''}${c.error ? ' err' : ''}${sel(c.id)}`;
+        return `<div class="${cls}" data-k="${esc(key(c.id))}" style="left:${left}px;width:${w}px;top:${4 + rows[i] * ROW}px"></div>`;
+      }).join('') + '</div>';
+    }
+  }
+  if (!multi) {
+    const maxCtx = Math.max(1, ...mainUsage.map((u) => u.ctx));
+    const pts = mainUsage.map((u) => `${x(u.t).toFixed(1)},${(CTX_H - 6 - (u.ctx / maxCtx) * (CTX_H - 14)).toFixed(1)}`).join(' ');
+    labels += `<div style="height:${CTX_H}px"><span class="name">Context</span><span class="sub">peak ${fmtNum(maxCtx)} tokens</span></div>`;
+    tracks += `<div class="row" style="height:${CTX_H}px"><svg id="ctx" width="${width + 20}"><polyline points="${pts}" fill="none" stroke="var(--read)" stroke-width="1.5"/></svg></div>`;
+  }
+  tracks += sc.gaps.map((g) => `<div class="gap" style="left:${10 + g.x}px;width:${g.w}px">${g.w >= 24 ? `<span>${fmtDur(g.ms)}</span>` : ''}</div>`).join('');
+  if (live) tracks += `<div class="nowline" style="left:${x(now)}px"></div>`;
+
+  $('labels').innerHTML = labels;
+  const tr = $('tracks');
+  tr.style.width = width + 20 + 'px';
+  tr.innerHTML = tracks;
+  if (follow) scroll.scrollLeft = scroll.scrollWidth;
+
+  // Tool mix
+  const byName = new Map();
+  for (const { c } of calls) byName.set(c.name, (byName.get(c.name) || 0) + 1);
+  const mix = [...byName].sort((a, b) => b[1] - a[1]).slice(0, 14);
+  const top = mix.length ? mix[0][1] : 1;
+  $('mix').innerHTML = mix.map(([n, k]) => `<div class="hrow"><span>${esc(n.replace(/^mcp__.*?__/, ''))}</span><span class="dim">${k}</span>`
+    + `<div class="track"><div class="${category(n)}" style="width:${(k / top) * 100}%"></div></div></div>`).join('') || '<div class="dim">None yet.</div>';
+
+  // Files
+  const fileMap = new Map();
+  for (const m of list) {
+    for (const [p, f] of m.files) {
+      const g = fileMap.get(p) || { read: 0, edit: 0 };
+      g.read += f.read; g.edit += f.edit;
+      fileMap.set(p, g);
+    }
+  }
+  const files = [...fileMap].sort((a, b) => (b[1].read + b[1].edit) - (a[1].read + a[1].edit)).slice(0, 30);
+  $('files').innerHTML = files.map(([p, f]) => `<div class="file" title="${esc(p)}"><span class="p">&lrm;${esc(p.replace(/^\/Users\/[^/]+/, '~'))}</span>`
+    + `<span class="c"><b style="color:var(--read)">${f.read}R</b> <b style="color:var(--edit)">${f.edit}E</b></span></div>`).join('') || '<div class="dim">None yet.</div>';
+
+  renderDetail(now);
+}
+
+function callStatus(m, c, now) {
+  if (isRunning(m, c, now)) return `running ${fmtDur(now - c.start)}`;
+  if (c.lost || c.end == null) return 'no result recorded (interrupted)';
+  return `${c.error ? 'failed' : 'done'} in ${fmtDur(c.end - c.start)}`;
+}
+
+// Keys look like "<session id>|p3" (prompt), "<session id>|r2" (reply) or "<session id>|<tool use id>".
+function lookup(key) {
+  const cut = key.indexOf('|'), m = models.get(key.slice(0, cut)), k = key.slice(cut + 1);
+  if (!m) return { m, item: null };
+  if (/^p\d+$/.test(k)) return { m, kind: 'you', item: m.prompts[+k.slice(1)] };
+  if (/^r\d+$/.test(k)) return { m, kind: 'said', item: m.replies[+k.slice(1)] };
+  return { m, kind: 'call', item: m.calls.get(k) };
+}
+
+function renderDetail(now) {
+  if (!selected) return;
+  const { m, kind, item } = lookup(selected);
+  if (!item) return;
+  const where = choice === ALL ? `${esc(sessionTitle(m))} · ` : '';
+  if (kind !== 'call') {
+    $('detail').innerHTML = `<div class="dim">${where}${kind === 'you' ? 'You' : 'Claude'} · ${new Date(item.t).toLocaleTimeString()}</div><pre>${esc(item.text)}</pre>`;
+    return;
+  }
+  const c = item;
+  $('detail').innerHTML = `<div class="dim">${where}</div><div><b style="color:var(--${c.cat})">${esc(c.name)}</b> <span class="dim">· ${callStatus(m, c, now)} · ${new Date(c.start).toLocaleTimeString()}</span></div>`
+    + `<h2 style="margin-top:12px">Input</h2><pre>${esc(JSON.stringify(c.input, null, 2))}</pre>`
+    + (c.result != null ? `<h2>Result</h2><pre>${esc(c.result)}</pre>` : '');
+}
+
+$('tracks').addEventListener('click', (e) => {
+  const k = e.target.dataset && e.target.dataset.k;
+  if (!k) return;
+  selected = k; dirty = true;
+});
+$('tracks').addEventListener('mousemove', (e) => {
+  const k = e.target.dataset && e.target.dataset.k, tip = $('tip');
+  if (!k) { tip.style.display = 'none'; return; }
+  const { m, kind, item } = lookup(k);
+  if (!item) return;
+  tip.innerHTML = kind === 'call'
+    ? `<b style="color:var(--${item.cat})">${esc(item.name)}</b> <span class="dim">${callStatus(m, item, Date.now())}</span><code>${esc(summary(item))}</code>`
+    : `<b>${kind === 'you' ? 'You' : 'Claude'}</b><code>${esc(item.text.replace(/\s+/g, ' ').slice(0, 120))}</code>`;
+  tip.style.display = 'block';
+  tip.style.left = Math.min(e.clientX + 14, innerWidth - 440) + 'px';
+  tip.style.top = e.clientY + 14 + 'px';
+});
+$('tracks').addEventListener('mouseleave', () => { $('tip').style.display = 'none'; });
+
+// Redraw when data changed, and every second while anything is live so running bars grow.
+setInterval(() => { if ([...models.values()].some((m) => isLive(m, Date.now()))) dirty = true; }, 1000);
+(function loop() { if (dirty) { dirty = false; render(); } requestAnimationFrame(loop); })();
+addEventListener('resize', () => { dirty = true; });
+fillSessions($('session')).then(() => connect(ALL));
+</script>
+</body>
+</html>

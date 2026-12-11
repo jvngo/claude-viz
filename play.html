@@ -1,0 +1,667 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>claude-viz · delivery town</title>
+<style>
+  :root { --bg: #0b0e14; --line: #232a36; --text: #e6e9ef; --dim: #8a93a6; --panel: #151a23; }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; }
+  body { display: flex; flex-direction: column; background: var(--bg); color: var(--text); font: 13px/1.4 ui-sans-serif, -apple-system, sans-serif; overflow: hidden; }
+  header { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; padding: 10px 16px; border-bottom: 1px solid var(--line); }
+  h1 { font-size: 15px; margin: 0; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .grow { flex: 1; min-width: 220px; }
+  .dim { color: var(--dim); }
+  a { color: #5b9cff; }
+  select, button, input[type=range] { background: var(--panel); color: var(--text); border: 1px solid var(--line); border-radius: 6px; padding: 4px 8px; font: inherit; }
+  select { max-width: 280px; }
+  button { cursor: pointer; }
+  button.on { border-color: #3fd68f; color: #3fd68f; }
+  #scrub { width: 180px; }
+  #ticker { padding: 7px 16px; border-bottom: 1px solid var(--line); font-family: ui-monospace, monospace; font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-height: 33px; }
+  #wrap { flex: 1; position: relative; min-height: 0; }
+  canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
+</style>
+</head>
+<body>
+<header>
+  <div class="grow"><h1 id="title">Delivery town</h1><div class="dim" id="subtitle"></div></div>
+  <a href="/">← Timeline</a>
+  <select id="session"></select>
+  <button id="liveBtn">● Live</button>
+  <button id="replayBtn">↺ Replay</button>
+  <select id="speed"><option value="1">1×</option><option value="5" selected>5×</option><option value="20">20×</option><option value="60">60×</option><option value="200">200×</option></select>
+  <input type="range" id="scrub" min="0" max="1000" value="1000" title="Scrub through time">
+</header>
+<div id="ticker" class="dim">Connecting…</div>
+<div id="wrap"><canvas id="c"></canvas></div>
+<script src="/model.js"></script>
+<script src="/client.js"></script>
+<script>
+// ---------- town layout ----------
+// Buildings sit along one main street. Couriers walk door → street → street → door, so every trip is visible.
+// Wide layout for a big window, tall layout for a narrow side pane.
+const LAYOUTS = {
+  wide: {
+    W: 1200, H: 700, street: { axis: 'h', at: 400, from: 95, to: 1170 }, mail: [95, 400],
+    desk: [600, 290], read: [190, 175], mcp: [420, 175], edit: [800, 175], other: [1020, 175],
+    bash: [250, 610], agent: [600, 610], web: [950, 610],
+  },
+  tall: {
+    W: 700, H: 1100, street: { axis: 'v', at: 350, from: 95, to: 1080 }, mail: [350, 95],
+    read: [150, 230], mcp: [150, 450], edit: [150, 670], other: [150, 890],
+    bash: [550, 250], desk: [550, 470], web: [550, 690], agent: [550, 910],
+  },
+};
+const STATIONS = {
+  desk: { name: 'Claude HQ', icon: '🏢', color: '#e6e9ef' },
+  read: { name: 'Library', icon: '📚', color: '#5b9cff' },
+  edit: { name: 'Workshop', icon: '🔨', color: '#f5b83d' },
+  bash: { name: 'Terminal', icon: '💻', color: '#3fd68f' },
+  web: { name: 'Portal', icon: '🌐', color: '#ff6fa8' },
+  mcp: { name: 'Switchboard', icon: '📡', color: '#2fd3d3' },
+  agent: { name: 'Agent garage', icon: '🛖', color: '#b77cff' },
+  other: { name: 'Toolshed', icon: '🧰', color: '#8a93a6' },
+};
+const MAIL = { name: 'You', icon: '📬', color: '#ffd84d' };
+let W, H, STREET, layout = null;
+
+function useLayout(name) {
+  const L = LAYOUTS[name];
+  layout = name; W = L.W; H = L.H; STREET = L.street;
+  const place = (st, [x, y]) => {
+    st.x = x; st.y = y;
+    // Where a courier stands: on the building's side road, just off the building, facing the street.
+    if (STREET.axis === 'h') { st.jx = x; st.jy = STREET.at; st.dx = x; st.dy = y < STREET.at ? y + 72 : y - 62; }
+    else { st.jx = STREET.at; st.jy = y; st.dx = x < STREET.at ? x + 92 : x - 92; st.dy = y + 10; }
+  };
+  for (const k in STATIONS) place(STATIONS[k], L[k]);
+  place(MAIL, L.mail);
+  MAIL.jx = MAIL.dx = MAIL.x; MAIL.jy = MAIL.dy = MAIL.y; // the mailbox sits on the street itself
+}
+
+// A courier's spot at a door: a small crowd, middle first, then either side, further rows toward the street.
+const SIDE = [0, 1, -1, 2, -2];
+function doorSpot(st, slot) {
+  if (STREET.axis === 'h') {
+    const toward = Math.sign(STREET.at - st.y);
+    return { x: st.dx + SIDE[slot % 5] * 34, y: st.dy + Math.floor(slot / 5) * 40 * toward };
+  }
+  const toward = Math.sign(STREET.at - st.x);
+  return { x: st.dx + Math.floor(slot / 3) * 38 * toward, y: st.dy + SIDE[slot % 3] * 44 };
+}
+
+const route = (from, to, end) => [{ x: from.jx, y: from.jy }, { x: to.jx, y: to.jy }, end];
+
+// ---------- constants ----------
+const AGENT_COLORS = ['#b77cff', '#7dd3fc', '#a3e635', '#f472b6', '#facc15', '#fb923c', '#5eead4'];
+const SESSION_COLORS = ['#ff8f6b', '#ffd166', '#06d6a0', '#4cc9f0', '#f72585', '#c77dff'];
+const SLEEP_MS = 60000; // a courier dozes off at HQ after a minute without activity
+// shortcut: live mode runs 2 s behind the clock so lines that arrive late (500 ms server poll) still animate.
+const LIVE_LAG = 2000;
+const WALK = 230; // world units per real second
+const MAX_QUEUE = 10; // trips beyond this are delivered instantly, so a fast replay can't build an endless backlog
+const MAX_VANS = 6;
+
+const canvas = $('c'), ctx = canvas.getContext('2d');
+let models = new Map(), choice = ALL, es = null, version = 0, idx = null, idxVersion = -1;
+let mode = 'live', autoMode = true, connectedAt = 0, T = 0, prevT = null, lastFrame = performance.now();
+let couriers = new Map(), piles = new Map(), vans = [], particles = [], floaters = [];
+let tickerText = '', shownTicker = null;
+
+// ---------- data ----------
+
+function resetScene() { couriers = new Map(); piles = new Map(); vans = []; particles = []; floaters = []; }
+
+function connect(s) {
+  if (es) es.close();
+  choice = s;
+  const reset = () => { models = new Map(); version++; resetScene(); prevT = null; };
+  reset();
+  autoMode = true; connectedAt = Date.now(); tickerText = 'Loading…';
+  es = openStream(s, {
+    onReset: reset,
+    onEvent: (ev) => { applyTo(models, ev); version++; },
+    onError: () => { tickerText = 'Disconnected from server — reconnecting…'; },
+  });
+}
+
+// First index whose key is greater than t (arr sorted by key).
+function upper(arr, t, key) {
+  let lo = 0, hi = arr.length;
+  while (lo < hi) { const mid = (lo + hi) >> 1; if (key(arr[mid]) <= t) lo = mid + 1; else hi = mid; }
+  return lo;
+}
+
+// Sorted views over every session, rebuilt only when new events arrived.
+function buildIndex() {
+  const byT = (a, b) => a - b;
+  const list = [...models.values()].filter((m) => m.last).sort((a, b) => b.last - a.last);
+  const calls = list.flatMap((m) => [...m.calls.values()].map((c) => ({ m, c })));
+  const usage = list.flatMap((m) => [...m.usage.values()]).sort((a, b) => a.t - b.t);
+  const outSum = [];
+  usage.reduce((n, u) => { outSum.push(n + u.out); return n + u.out; }, 0);
+  const laneFirst = new Map(), mainTimes = new Map();
+  for (const m of list) {
+    for (const l of m.lanes.values()) {
+      if (l.calls.length) laneFirst.set(`${m.sid}/${l.id}`, l.calls.reduce((a, c) => Math.min(a, c.start), Infinity));
+    }
+    const main = m.lanes.get('main');
+    mainTimes.set(m.sid, main.calls.flatMap((c) => (c.end == null ? [c.start] : [c.start, c.end]))
+      .concat(m.prompts.map((p) => p.t), m.replies.filter((r) => r.lane === 'main').map((r) => r.t)).sort(byT));
+  }
+  const i = {
+    list,
+    byStart: calls.slice().sort((a, b) => a.c.start - b.c.start),
+    byEnd: calls.filter(({ c }) => c.end != null).sort((a, b) => a.c.end - b.c.end),
+    prompts: list.flatMap((m) => m.prompts.map((p) => ({ m, p }))).sort((a, b) => a.p.t - b.p.t),
+    replies: list.flatMap((m) => m.replies.map((r) => ({ m, r }))).sort((a, b) => a.r.t - b.r.t),
+    usage, outSum, laneFirst, mainTimes,
+  };
+  i.times = [...i.byStart.map(({ c }) => c.start), ...i.byEnd.map(({ c }) => c.end), ...i.prompts.map(({ p }) => p.t), ...i.replies.map(({ r }) => r.t)].sort(byT);
+  i.first = i.times[0];
+  i.last = Math.max(i.times[i.times.length - 1] || 0, ...list.map((m) => m.last));
+  i.ctxSeries = list.length ? [...list[0].usage.values()].filter((u) => u.lane === 'main') : []; // the most recent session
+  i.peakCtx = Math.max(1, ...i.ctxSeries.map((u) => u.ctx));
+  return i;
+}
+
+const anyLive = (now) => idx.list.some((m) => isLive(m, now));
+const shortName = (n) => n.replace(/^mcp__.*?__/, '');
+const multi = () => choice === ALL;
+const who = (m) => (multi() ? `${sessionTitle(m)} · ` : '');
+
+// ---------- time ----------
+
+function advance(dt, now) {
+  if (autoMode && idx.times.length && now - connectedAt > 1500) {
+    autoMode = false;
+    if (anyLive(now)) setMode('live'); else startReplay();
+  }
+  if (mode === 'live') { T = now - LIVE_LAG; return; }
+  if (!idx.times.length || mode === 'ended') return;
+  const speed = Number($('speed').value);
+  T += dt * 1000 * speed;
+  // Skip idle stretches: never sit more than ~1.5 s of real time waiting for the next event.
+  const next = idx.times[upper(idx.times, T, (x) => x)];
+  if (next !== undefined && (next - T) / speed > 1500) T = next - 700 * speed;
+  if (T >= idx.last) {
+    T = idx.last;
+    if (anyLive(now)) setMode('live');
+    else { mode = 'ended'; tickerText = '■ End of the recording — press Replay to watch again'; }
+  }
+}
+
+function setMode(m) {
+  mode = m; prevT = null;
+  $('liveBtn').classList.toggle('on', m === 'live');
+  $('replayBtn').classList.toggle('on', m !== 'live');
+}
+
+function startReplay() {
+  setMode('replay');
+  T = idx.first - 1000;
+  resetScene();
+}
+
+// ---------- couriers ----------
+
+function hashColor(s, palette) {
+  let h = 0;
+  for (const ch of s) h = (h * 31 + ch.charCodeAt(0)) | 0;
+  return palette[Math.abs(h) % palette.length];
+}
+
+function courierFor(m, l) {
+  const key = `${m.sid}/${l.id}`;
+  if (!couriers.has(key)) {
+    const main = l.id === 'main', home = main ? 'desk' : 'agent';
+    const type = main ? '' : l.meta.inWorkflowRun ? (l.meta.workflowPhase || 'workflow') : l.meta.agentType || 'agent';
+    const c = {
+      key, m, lane: l, main, home, at: home, slot: freeSlot(home), x: 0, y: 0, path: [], job: null, queue: [],
+      carrying: 0, results: 0, alpha: main ? 1 : 0, out: false, phase: Math.random() * 6, facing: 1, walking: false,
+      color: main ? hashColor(m.sid, SESSION_COLORS) : hashColor(type, AGENT_COLORS),
+      label: main ? (multi() ? sessionTitle(m) : 'Claude') : l.meta.description || type,
+      bubble: null, sleeping: false,
+    };
+    Object.assign(c, doorSpot(STATIONS[home], c.slot));
+    couriers.set(key, c);
+  }
+  return couriers.get(key);
+}
+
+function freeSlot(station) {
+  const used = new Set([...couriers.values()].filter((c) => !c.out && (c.job ? c.job.station : c.at) === station).map((c) => c.slot));
+  let s = 0;
+  while (used.has(s)) s++;
+  return s;
+}
+
+// Start the courier's next trip: deliver a package, or bring results home.
+function startJob(c) {
+  const job = c.queue.shift();
+  const from = STATIONS[c.at], to = STATIONS[job.station];
+  c.job = job;
+  c.slot = freeSlot(job.station);
+  c.path = job.station === c.at ? [doorSpot(to, c.slot)] : route(from, to, doorSpot(to, c.slot));
+}
+
+function arrive(c) {
+  const job = c.job;
+  c.job = null; c.at = job.station;
+  const st = STATIONS[job.station];
+  if (job.call) {
+    c.carrying--;
+    c.results++;
+    dropPackage(job.station, job.m, job.call);
+    floater(job.station, clip(`${shortName(job.call.name)}  ${summary(job.call)}`, 38), st.color);
+  }
+  if (job.home) {
+    if (c.results) burst(c.x, c.y - 30, '#ffffff', 8 + Math.min(12, c.results * 2), 60);
+    c.results = 0;
+    if (job.leave) { c.out = true; burst(c.x, c.y, c.color, 10, 50); }
+  }
+}
+
+function dropPackage(station, m, call) {
+  if (!piles.has(station)) piles.set(station, []);
+  piles.get(station).push({ m, call, doneAt: null });
+}
+
+// Instantly finish trips that would leave a courier hopelessly behind.
+function trimQueue(c) {
+  while (c.queue.length > MAX_QUEUE) {
+    const job = c.queue.shift();
+    if (job.call) { c.carrying--; dropPackage(job.station, job.m, job.call); }
+  }
+}
+
+function updateCouriers(dt, now) {
+  for (const m of idx.list) {
+    for (const l of m.lanes.values()) {
+      if (l.id !== 'main' && !l.calls.length) continue;
+      const key = `${m.sid}/${l.id}`;
+      if (l.id !== 'main' && T < idx.laneFirst.get(key)) continue;
+      const ended = l.id !== 'main' && T > laneEnd(m, l, now) + 800;
+      if (ended && !couriers.has(key)) continue; // already walked home and left
+      const c = courierFor(m, l);
+      const active = l.calls.some((call) => call.start <= T && T < endOf(m, call, now));
+      const leaving = (c.job && c.job.leave) || c.queue.some((j) => j.leave);
+      if (ended && !c.out && !leaving && !active) c.queue.push({ station: c.home, home: true, leave: true });
+      // Nothing running and nothing left to deliver: head home with the results.
+      if (!ended && !active && !c.job && !c.queue.length && c.at !== c.home) c.queue.push({ station: c.home, home: true });
+      if (l.id === 'main') {
+        const times = idx.mainTimes.get(m.sid);
+        const k = upper(times, T, (x) => x);
+        c.sleeping = !active && !c.job && !c.queue.length && (k === 0 || T - times[k - 1] > SLEEP_MS);
+      }
+    }
+  }
+  const replayBoost = mode === 'live' ? 1 : Math.min(1.8, Math.max(1, Math.log10(Number($('speed').value))));
+  for (const c of couriers.values()) {
+    trimQueue(c);
+    if (!c.job && c.queue.length) startJob(c);
+    c.alpha += ((c.out ? 0 : 1) - c.alpha) * Math.min(1, dt * 4);
+    // Walk faster when trips pile up, so the courier catches up instead of falling ever further behind.
+    let step = WALK * Math.min(4, 1 + c.queue.length * 0.4) * replayBoost * dt;
+    c.walking = false;
+    while (step > 0 && c.path.length) {
+      const p = c.path[0], dx = p.x - c.x, dy = p.y - c.y, d = Math.hypot(dx, dy);
+      if (Math.abs(dx) > 0.5) c.facing = Math.sign(dx);
+      if (d <= step) { c.x = p.x; c.y = p.y; step -= d; c.path.shift(); }
+      else { c.x += (dx / d) * step; c.y += (dy / d) * step; step = 0; }
+      c.walking = true;
+    }
+    if (c.job && !c.path.length) arrive(c);
+  }
+  for (const [key, c] of couriers) if (c.out && c.alpha < 0.02 && !c.queue.length && !c.job) couriers.delete(key);
+}
+
+// ---------- events → trips and effects ----------
+
+function each(arr, key, from, to, fn) {
+  for (let i = upper(arr, from, key); i < arr.length && key(arr[i]) <= to; i++) fn(arr[i]);
+}
+
+function fire(from, to) {
+  each(idx.byStart, (e) => e.c.start, from, to, ({ m, c: call }) => {
+    const l = m.lanes.get(call.lane);
+    const c = courierFor(m, l);
+    c.out = false;
+    c.carrying++;
+    c.queue.push({ station: call.cat, call, m });
+    if (call.lane === 'main') tickerText = `${who(m)}▶ ${call.name}  ${summary(call)}`;
+  });
+  each(idx.byEnd, (e) => e.c.end, from, to, ({ c: call }) => {
+    if (call.error) { const st = STATIONS[call.cat]; burst(st.x, st.y, '#ff5c5c', 16); }
+  });
+  each(idx.prompts, (e) => e.p.t, from, to, ({ m, p }) => {
+    sendVan(MAIL, STATIONS.desk, '✉️');
+    tickerText = `${who(m)}📩 You: ${clip(p.text, 200)}`;
+  });
+  each(idx.replies, (e) => e.r.t, from, to, ({ m, r }) => {
+    const c = couriers.get(`${m.sid}/${r.lane}`);
+    if (c) c.bubble = { text: r.text, until: performance.now() + 4000 };
+    if (r.lane === 'main') { sendVan(STATIONS.desk, MAIL, '📄'); tickerText = `${who(m)}💬 Claude: ${clip(r.text, 220)}`; }
+  });
+}
+
+function sendVan(from, to, cargo) {
+  if (vans.length >= MAX_VANS) return;
+  vans.push({ x: from.jx, y: from.jy, path: [{ x: to.jx, y: to.jy }], cargo, facing: 1 });
+}
+
+function updateVans(dt) {
+  for (const v of vans) {
+    const p = v.path[0], dx = p.x - v.x, dy = p.y - v.y, d = Math.hypot(dx, dy), step = 380 * dt;
+    if (Math.abs(dx) > 0.5) v.facing = Math.sign(dx);
+    v.vertical = Math.abs(dy) > Math.abs(dx);
+    if (d <= step) { v.x = p.x; v.y = p.y; v.path.shift(); burst(v.x, v.y - 10, '#ffd84d', 10, 50); }
+    else { v.x += (dx / d) * step; v.y += (dy / d) * step; }
+  }
+  vans = vans.filter((v) => v.path.length);
+}
+
+// ---------- particles and labels ----------
+
+function burst(x, y, color, n, spread = 120) {
+  for (let i = 0; i < n; i++) {
+    const a = Math.random() * Math.PI * 2, v = 30 + Math.random() * spread;
+    particles.push({ x, y, vx: Math.cos(a) * v, vy: Math.sin(a) * v - 50, life: 0, max: 0.5 + Math.random() * 0.5, color, size: 2 + Math.random() * 3 });
+  }
+}
+
+// A label above a building; a newer one replaces the old so labels never pile up.
+function floater(station, text, color) {
+  floaters = floaters.filter((f) => f.station !== station);
+  floaters.push({ station, text, color, life: 0, max: 2.4 });
+}
+const clip = (s, n) => { s = s.replace(/\s+/g, ' ').trim(); return s.length > n ? s.slice(0, n - 1) + '…' : s; };
+
+function updateEffects(dt, now) {
+  for (const p of particles) { p.life += dt; p.x += p.vx * dt; p.y += p.vy * dt; p.vy += 220 * dt; }
+  particles = particles.filter((p) => p.life < p.max);
+  for (const f of floaters) f.life += dt;
+  floaters = floaters.filter((f) => f.life < f.max);
+  // A package on a doorstep turns into a tick (or cross) when its call returns, then disappears.
+  // A call that never returns (interrupted, or its session stopped) leaves when its bar would end.
+  const ms = performance.now();
+  for (const [station, pile] of piles) {
+    for (const p of pile) if (p.doneAt == null && endOf(p.m, p.call, now) <= T) p.doneAt = ms;
+    piles.set(station, pile.filter((p) => p.doneAt == null || ms - p.doneAt < 900));
+  }
+}
+
+// ---------- drawing ----------
+
+function roundRect(x, y, w, h, r) { ctx.beginPath(); ctx.roundRect(x, y, w, h, r); }
+
+function busyStations(now) {
+  const busy = new Map();
+  for (const { m, c } of idx.byStart) {
+    if (c.start > T) break;
+    if (T < endOf(m, c, now)) busy.set(c.cat, (busy.get(c.cat) || 0) + 1);
+  }
+  return busy;
+}
+
+function drawRoads(t, busy) {
+  ctx.lineCap = 'round';
+  const line = (x1, y1, x2, y2, w, color) => { ctx.strokeStyle = color; ctx.lineWidth = w; ctx.beginPath(); ctx.moveTo(x1, y1); ctx.lineTo(x2, y2); ctx.stroke(); };
+  const S = STREET;
+  const [sx1, sy1, sx2, sy2] = S.axis === 'h' ? [S.from, S.at, S.to, S.at] : [S.at, S.from, S.at, S.to];
+  line(sx1, sy1, sx2, sy2, 34, '#161b25');
+  for (const st of Object.values(STATIONS)) line(st.jx, st.jy, st.x, st.y, 20, '#161b25');
+  ctx.setLineDash([14, 14]);
+  line(sx1, sy1, sx2, sy2, 2, '#2c3546');
+  for (const [name, st] of Object.entries(STATIONS)) {
+    const on = busy.has(name);
+    ctx.lineDashOffset = on ? -t * 50 : 0;
+    line(st.jx, st.jy, st.x, st.y, on ? 3 : 2, on ? st.color + 'cc' : '#2c3546');
+  }
+  ctx.setLineDash([]);
+  ctx.lineDashOffset = 0;
+}
+
+function drawBuilding(st, n, t) {
+  if (n) {
+    const g = ctx.createRadialGradient(st.x, st.y, 10, st.x, st.y, 105);
+    g.addColorStop(0, st.color + '50'); g.addColorStop(1, st.color + '00');
+    ctx.fillStyle = g; ctx.beginPath(); ctx.arc(st.x, st.y, 105 + Math.sin(t * 4) * 5, 0, Math.PI * 2); ctx.fill();
+  }
+  // roof
+  ctx.fillStyle = st.color + (n ? 'ff' : '88');
+  ctx.beginPath(); ctx.moveTo(st.x - 68, st.y - 36); ctx.lineTo(st.x, st.y - 62); ctx.lineTo(st.x + 68, st.y - 36); ctx.closePath(); ctx.fill();
+  roundRect(st.x - 62, st.y - 40, 124, 72, 10);
+  ctx.fillStyle = '#151a23'; ctx.fill();
+  ctx.strokeStyle = st.color + (n ? 'ff' : '66'); ctx.lineWidth = 2; ctx.stroke();
+  ctx.font = '30px system-ui, "Apple Color Emoji"'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+  ctx.fillText(st.icon, st.x, st.y - 8 + (n ? Math.sin(t * 8) * 2 : 0));
+  ctx.font = '600 11px system-ui'; ctx.fillStyle = st.color; ctx.fillText(st.name.toUpperCase(), st.x, st.y + 20);
+  if (n) {
+    // spinner while work is in progress
+    ctx.strokeStyle = st.color; ctx.lineWidth = 3;
+    ctx.beginPath(); ctx.arc(st.x + 48, st.y - 26, 9, t * 6, t * 6 + 4.2); ctx.stroke();
+    if (n > 1) { ctx.fillStyle = st.color; ctx.font = '700 11px system-ui'; ctx.fillText('×' + n, st.x + 48, st.y - 46); }
+  }
+}
+
+function drawPackage(x, y, color, s = 1) {
+  ctx.fillStyle = color; roundRect(x - 7 * s, y - 6 * s, 14 * s, 12 * s, 2 * s); ctx.fill();
+  ctx.fillStyle = 'rgba(0,0,0,.35)'; ctx.fillRect(x - 1.2 * s, y - 6 * s, 2.4 * s, 12 * s);
+}
+
+function drawPiles(t) {
+  const ms = performance.now();
+  for (const [station, pile] of piles) {
+    const st = STATIONS[station];
+    // Delivered packages wait in a row inside the building's front, until their result comes back.
+    const bx = st.x - 40, by = st.y + 4;
+    pile.slice(-6).forEach((p, i) => {
+      const x = bx + i * 16;
+      if (p.doneAt == null) { drawPackage(x, by + 26 + Math.sin(t * 6 + i) * 1.5, st.color, 0.8); return; }
+      const k = (ms - p.doneAt) / 900;
+      ctx.globalAlpha = Math.max(0, 1 - k);
+      ctx.font = '700 14px system-ui'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+      ctx.fillStyle = p.call.error ? '#ff5c5c' : '#3fd68f';
+      ctx.fillText(p.call.error ? '✗' : '✓', x, by + 26 - k * 18);
+      ctx.globalAlpha = 1;
+    });
+    if (pile.length > 6) { ctx.font = '10px system-ui'; ctx.fillStyle = '#8a93a6'; ctx.textAlign = 'left'; ctx.fillText(`+${pile.length - 6}`, bx + 6 * 16 - 4, by + 26); }
+  }
+}
+
+function drawCourier(c, t) {
+  if (c.alpha < 0.02) return;
+  ctx.save();
+  ctx.globalAlpha = c.alpha;
+  ctx.translate(c.x, c.y);
+  const s = c.main ? 1.1 : 0.8;
+  ctx.scale(s, s);
+  const swing = c.walking ? Math.sin(t * 16 + c.phase) : 0;
+  const waiting = !c.walking && !c.job && c.at !== c.home;
+  const bob = c.walking ? -Math.abs(swing) * 3 : Math.sin(t * 2 + c.phase);
+
+  ctx.fillStyle = 'rgba(0,0,0,.45)'; ctx.beginPath(); ctx.ellipse(0, 17, 16, 4, 0, 0, Math.PI * 2); ctx.fill();
+  ctx.fillStyle = shade(c.color, -45);
+  ctx.fillRect(-10 + swing * 4, 6, 7, 11);
+  ctx.fillRect(3 - swing * 4, 6, 7, 11);
+  ctx.translate(0, bob);
+
+  // body + courier cap
+  roundRect(-18, -22, 36, 30, 13); ctx.fillStyle = c.color; ctx.fill();
+  ctx.fillStyle = shade(c.color, -60); roundRect(-16, -27, 32, 9, 5); ctx.fill();
+  ctx.fillRect(c.facing > 0 ? 6 : -22, -22, 16, 4); // brim points where it walks
+
+  if (c.sleeping) {
+    ctx.strokeStyle = '#1b1f27'; ctx.lineWidth = 2;
+    for (const ex of [-7, 7]) { ctx.beginPath(); ctx.arc(ex, -9, 4, 0.2, Math.PI - 0.2); ctx.stroke(); }
+  } else {
+    const blink = Math.sin(t * 0.9 + c.phase * 3) > 0.985 ? 0.15 : 1;
+    for (const ex of [-7, 7]) {
+      ctx.fillStyle = '#fff'; ctx.beginPath(); ctx.ellipse(ex, -10, 5, 5.5 * blink, 0, 0, Math.PI * 2); ctx.fill();
+      ctx.fillStyle = '#1b1f27'; ctx.beginPath(); ctx.arc(ex + c.facing * 1.8, -9.5, 2.4 * blink, 0, Math.PI * 2); ctx.fill();
+    }
+  }
+
+  // What it carries: a stack of packages going out, white result envelopes coming home.
+  const loads = (c.job && c.job.call ? [c.job] : []).concat(c.queue.filter((j) => j.call)).slice(0, 4);
+  loads.forEach((job, i) => drawPackage(c.facing * 2, -36 - i * 11, STATIONS[job.station].color));
+  if (!loads.length && c.results && c.job && c.job.home) {
+    for (let i = 0; i < Math.min(3, c.results); i++) { ctx.fillStyle = '#f4f6fa'; ctx.fillRect(-8, -38 - i * 7, 16, 6); }
+  }
+  if (waiting) { // waiting at a door for the result
+    ctx.fillStyle = STATIONS[c.at].color;
+    for (let i = 0; i < 3; i++) {
+      ctx.globalAlpha = c.alpha * (Math.floor(t * 3) % 3 === i ? 1 : 0.3);
+      ctx.beginPath(); ctx.arc(-8 + i * 8, -40, 2.5, 0, Math.PI * 2); ctx.fill();
+    }
+  }
+  ctx.restore();
+
+  ctx.globalAlpha = c.alpha;
+  ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+  if (!c.main || multi()) { ctx.font = '10px system-ui'; ctx.fillStyle = c.color; ctx.fillText(clip(c.label, c.main ? 16 : 12), c.x, c.y + 26); }
+  if (c.sleeping) {
+    ctx.font = '600 14px system-ui'; ctx.fillStyle = '#8a93a6';
+    for (let i = 0; i < 3; i++) { const p = (t * 0.6 + i / 3) % 1; ctx.globalAlpha = c.alpha * (1 - p); ctx.fillText('z', c.x + 16 + p * 16, c.y - 40 - p * 30); }
+  }
+  ctx.globalAlpha = 1;
+}
+
+function drawVan(v) {
+  ctx.save();
+  ctx.translate(v.x, v.y);
+  if (v.vertical) ctx.rotate(Math.PI / 2);
+  else ctx.scale(v.facing, 1);
+  ctx.fillStyle = 'rgba(0,0,0,.4)'; ctx.beginPath(); ctx.ellipse(0, 12, 22, 4, 0, 0, Math.PI * 2); ctx.fill();
+  ctx.fillStyle = '#ffd84d'; roundRect(-22, -14, 34, 22, 4); ctx.fill();
+  ctx.fillStyle = '#f5b83d'; roundRect(12, -8, 12, 16, 3); ctx.fill();
+  ctx.fillStyle = '#9ad1ff'; ctx.fillRect(15, -6, 7, 6);
+  ctx.fillStyle = '#1b1f27';
+  for (const wx of [-13, 14]) { ctx.beginPath(); ctx.arc(wx, 9, 4.5, 0, Math.PI * 2); ctx.fill(); }
+  ctx.restore();
+  ctx.font = '14px system-ui, "Apple Color Emoji"'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+  ctx.fillText(v.cargo, v.x - (v.vertical ? 0 : v.facing * 5), v.y - 4);
+}
+
+function drawBubble(c) {
+  if (!c.bubble || performance.now() > c.bubble.until || c.alpha < 0.3) return;
+  const words = c.bubble.text.replace(/\s+/g, ' ').trim().split(' ');
+  const lines = [];
+  let cur = '';
+  for (const w of words) {
+    if ((cur + ' ' + w).trim().length > 36) { lines.push(cur); cur = w; if (lines.length === 3) break; } else cur = (cur + ' ' + w).trim();
+  }
+  if (lines.length < 3 && cur) lines.push(cur);
+  else if (lines.length === 3) lines[2] = lines[2].slice(0, 34) + '…';
+  ctx.font = '12px system-ui';
+  const w = Math.max(...lines.map((l) => ctx.measureText(l).width)) + 20, h = lines.length * 16 + 14;
+  const x = Math.min(Math.max(c.x - w / 2, 8), W - w - 8), y = Math.max(8, c.y - (c.main ? 66 : 54) - h);
+  ctx.fillStyle = '#f4f6fa'; roundRect(x, y, w, h, 10); ctx.fill();
+  ctx.beginPath(); ctx.moveTo(c.x - 6, y + h); ctx.lineTo(c.x + 6, y + h); ctx.lineTo(c.x, y + h + 8); ctx.fill();
+  ctx.fillStyle = '#151a23'; ctx.textAlign = 'left'; ctx.textBaseline = 'top';
+  lines.forEach((l, i) => ctx.fillText(l, x + 10, y + 8 + i * 16));
+}
+
+function drawEffects() {
+  for (const p of particles) { ctx.globalAlpha = 1 - p.life / p.max; ctx.fillStyle = p.color; ctx.fillRect(p.x, p.y, p.size, p.size); }
+  ctx.globalAlpha = 1;
+  ctx.font = '600 12px ui-monospace, monospace'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+  for (const f of floaters) {
+    const st = STATIONS[f.station], w = ctx.measureText(f.text).width;
+    ctx.globalAlpha = Math.min(1, (f.max - f.life) * 1.5); ctx.fillStyle = f.color;
+    ctx.fillText(f.text, Math.min(Math.max(st.x, w / 2 + 8), W - w / 2 - 8), st.y - 74 - f.life * 18);
+  }
+  ctx.globalAlpha = 1;
+}
+
+function drawHud() {
+  const upto = upper(idx.usage, T, (u) => u.t);
+  const out = upto ? idx.outSum[upto - 1] : 0;
+  ctx.textAlign = 'left'; ctx.textBaseline = 'middle';
+  ctx.font = '20px system-ui, "Apple Color Emoji"'; ctx.fillText('🪙', 24, 30);
+  ctx.font = '600 16px system-ui'; ctx.fillStyle = '#facc15'; ctx.fillText(fmtNum(out), 52, 31);
+  ctx.font = '11px system-ui'; ctx.fillStyle = '#8a93a6'; ctx.fillText('output tokens', 52, 49);
+  if (multi()) {
+    ctx.font = '20px system-ui, "Apple Color Emoji"'; ctx.fillText('🏘️', 24, 82);
+    ctx.font = '600 14px system-ui'; ctx.fillStyle = '#e6e9ef'; ctx.fillText(`${idx.list.length} session${idx.list.length === 1 ? '' : 's'}`, 52, 82);
+  } else {
+    const mu = upper(idx.ctxSeries, T, (u) => u.t);
+    const ctxNow = mu ? idx.ctxSeries[mu - 1].ctx : 0;
+    ctx.font = '20px system-ui, "Apple Color Emoji"'; ctx.fillText('🎒', 24, 82);
+    ctx.fillStyle = '#151a23'; roundRect(52, 74, 150, 12, 6); ctx.fill();
+    ctx.fillStyle = '#5b9cff'; roundRect(52, 74, Math.max(4, 150 * (ctxNow / idx.peakCtx)), 12, 6); ctx.fill();
+    ctx.font = '11px system-ui'; ctx.fillStyle = '#8a93a6'; ctx.fillText(`context ${fmtNum(ctxNow)} / peak ${fmtNum(idx.peakCtx)}`, 52, 100);
+  }
+  ctx.textAlign = 'right';
+  ctx.font = '600 16px ui-monospace, monospace'; ctx.fillStyle = mode === 'live' ? '#3fd68f' : '#e6e9ef';
+  ctx.fillText(idx.times.length ? new Date(T).toLocaleTimeString() : '--:--:--', W - 24, 31);
+  ctx.font = '11px system-ui'; ctx.fillStyle = '#8a93a6';
+  ctx.fillText(mode === 'live' ? 'LIVE' : mode === 'ended' ? 'ENDED' : `REPLAY ${$('speed').value}×`, W - 24, 49);
+}
+
+function shade(hex, amt) {
+  const n = parseInt(hex.slice(1), 16);
+  const c = (v) => Math.max(0, Math.min(255, v + amt));
+  return `rgb(${c(n >> 16)},${c((n >> 8) & 255)},${c(n & 255)})`;
+}
+
+// ---------- loop ----------
+
+function frame(ts) {
+  const dt = Math.min(0.1, (ts - lastFrame) / 1000);
+  lastFrame = ts;
+  const now = Date.now();
+  const cw = canvas.clientWidth, ch = canvas.clientHeight, want = ch > cw * 1.15 ? 'tall' : 'wide';
+  if (want !== layout) { useLayout(want); resetScene(); prevT = null; }
+  if (idxVersion !== version) { idx = buildIndex(); idxVersion = version; }
+  advance(dt, now);
+  if (prevT === null || T < prevT) prevT = T; // just (re)started or scrubbed back: no backlog of trips
+  if (idx.times.length) { fire(prevT, T); updateCouriers(dt, now); }
+  prevT = T;
+  updateVans(dt);
+  updateEffects(dt, now);
+
+  const dpr = devicePixelRatio || 1;
+  if (canvas.width !== Math.round(cw * dpr) || canvas.height !== Math.round(ch * dpr)) { canvas.width = Math.round(cw * dpr); canvas.height = Math.round(ch * dpr); }
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  ctx.fillStyle = '#0b0e14'; ctx.fillRect(0, 0, canvas.width, canvas.height);
+  const k = Math.min(cw / W, ch / H);
+  ctx.setTransform(dpr * k, 0, 0, dpr * k, dpr * (cw - W * k) / 2, dpr * (ch - H * k) / 2);
+  const t = ts / 1000;
+  const busy = busyStations(now);
+  drawRoads(t, busy);
+  for (const [name, st] of Object.entries(STATIONS)) drawBuilding(st, busy.get(name) || 0, t);
+  drawBuilding(MAIL, 0, t);
+  drawPiles(t);
+  for (const v of vans) drawVan(v);
+  const list = [...couriers.values()].sort((p, q) => p.y - q.y);
+  for (const c of list) drawCourier(c, t);
+  drawEffects();
+  for (const c of list) drawBubble(c);
+  drawHud();
+
+  if (!idx.times.length && !autoMode) tickerText = multi() ? 'No session active in the last 30 minutes.' : 'Waiting for activity…';
+  if (tickerText !== shownTicker) { $('ticker').textContent = tickerText; shownTicker = tickerText; }
+  $('title').textContent = multi() ? 'All active sessions' : idx.list[0] ? sessionTitle(idx.list[0]) : 'Delivery town';
+  $('subtitle').textContent = multi() ? `${idx.list.length} session${idx.list.length === 1 ? '' : 's'} in town` : (idx.list[0] && idx.list[0].model) || '';
+  if (mode !== 'live' && idx.times.length && document.activeElement !== $('scrub')) $('scrub').value = Math.round(1000 * (T - idx.first) / Math.max(1, idx.last - idx.first));
+  if (mode === 'live') $('scrub').value = 1000;
+  requestAnimationFrame(frame);
+}
+
+$('session').onchange = (e) => connect(sessionFromValue(e.target.value));
+$('liveBtn').onclick = () => setMode('live');
+$('replayBtn').onclick = () => { if (idx.times.length) startReplay(); };
+$('scrub').oninput = (e) => {
+  if (!idx.times.length) return;
+  setMode('replay');
+  resetScene();
+  T = idx.first + (Number(e.target.value) / 1000) * (idx.last - idx.first);
+};
+
+(async () => { await fillSessions($('session')); connect(ALL); requestAnimationFrame(frame); })();
+</script>
+</body>
+</html>
