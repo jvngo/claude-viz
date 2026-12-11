@@ -22,6 +22,8 @@
   #legend { display: flex; flex-wrap: wrap; gap: 6px 16px; padding: 7px 16px; border-bottom: 1px solid var(--line); font-size: 12px; }
   #legend:empty { display: none; }
   #legend i { display: inline-block; width: 17px; height: 17px; border-radius: 50%; margin-right: 6px; color: #0b0e14; font: 700 11px/17px system-ui; text-align: center; font-style: normal; }
+  #tip { position: fixed; pointer-events: none; background: #000d; border: 1px solid var(--line); padding: 7px 10px; border-radius: 6px; font-size: 12px; line-height: 1.5; max-width: 380px; display: none; z-index: 10; }
+  #tip code { font-family: ui-monospace, monospace; }
   #wrap { flex: 1; position: relative; min-height: 0; }
   canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
 </style>
@@ -39,6 +41,7 @@
 <div id="ticker" class="dim">Connecting…</div>
 <div id="legend"></div>
 <div id="wrap"><canvas id="c"></canvas></div>
+<div id="tip"></div>
 <script src="/model.js"></script>
 <script src="/client.js"></script>
 <script>
@@ -238,7 +241,7 @@ function courierFor(m, l) {
       carrying: 0, results: 0, alpha: main ? 1 : 0, out: false, phase: Math.random() * 6, facing: 1, walking: false,
       color: main ? sessionMark(m.sid).color : hashColor(type, AGENT_COLORS),
       label: main ? (multi() ? sessionTitle(m) : 'Claude') : l.meta.description || type,
-      bubble: null, sleeping: false,
+      bubble: null, sleeping: false, type,
     };
     Object.assign(c, doorSpot(STATIONS[home], c.slot));
     couriers.set(key, c);
@@ -659,6 +662,49 @@ function updateLegend() {
   if (html !== shownLegend) { $('legend').innerHTML = html; shownLegend = html; }
 }
 
+// ---------- hover ----------
+
+let view = { k: 1, ox: 0, oy: 0 }, hover = null, shownTip = '';
+canvas.addEventListener('mousemove', (e) => {
+  const r = canvas.getBoundingClientRect();
+  const x = (e.clientX - r.left - view.ox) / view.k, y = (e.clientY - r.top - view.oy) / view.k;
+  let best = null, bestD = 28;
+  for (const c of couriers.values()) {
+    const d = Math.hypot(c.x - x, c.y - 8 - y); // the body sits a little above the feet
+    if (c.alpha > 0.3 && d < bestD) { best = c; bestD = d; }
+  }
+  hover = best && { key: best.key, x: e.clientX, y: e.clientY };
+  canvas.style.cursor = best ? 'pointer' : '';
+});
+canvas.addEventListener('mouseleave', () => { hover = null; canvas.style.cursor = ''; });
+
+function tipHtml(c) {
+  const { n, color } = sessionMark(c.m.sid);
+  const session = `<span style="color:${color}">${multi() ? `${n} · ` : ''}${esc(sessionTitle(c.m))}</span>`;
+  const head = c.main
+    ? `<b>${session}</b><div class="dim">${esc(c.m.model || 'Claude')}</div>`
+    : `<b style="color:${c.color}">${esc(c.label)}</b><div class="dim">${esc(c.type)} for ${session}</div>`;
+  const place = (key) => `the ${STATIONS[key].name}`;
+  const call = c.job && c.job.call;
+  const doing = c.sleeping ? 'Asleep: no tool calls for a while'
+    : call ? `Carrying <code>${esc(shortName(call.name))}</code> to ${place(c.job.station)}<div class="dim"><code>${esc(clip(summary(call), 70))}</code></div>`
+    : !c.walking && !c.job && c.at !== c.home ? `Waiting at ${place(c.at)} for the result`
+    : c.job ? `Heading back to ${place(c.home)}` : `At ${place(c.home)}`;
+  const queued = c.queue.filter((j) => j.call).length;
+  return `${head}<div style="margin-top:4px">${doing}</div>${queued ? `<div class="dim">${queued} more trip${queued > 1 ? 's' : ''} queued</div>` : ''}`;
+}
+
+// Follows the hovered courier each frame, since what it does changes while the pointer rests.
+function updateTip() {
+  const tip = $('tip'), c = hover && couriers.get(hover.key);
+  if (!c || c.alpha < 0.3) { tip.style.display = 'none'; shownTip = ''; return; }
+  const html = tipHtml(c);
+  if (html !== shownTip) { tip.innerHTML = html; shownTip = html; }
+  tip.style.display = 'block';
+  tip.style.left = Math.min(hover.x + 14, innerWidth - tip.offsetWidth - 8) + 'px';
+  tip.style.top = (hover.y + 14 + tip.offsetHeight > innerHeight ? hover.y - 14 - tip.offsetHeight : hover.y + 14) + 'px';
+}
+
 // ---------- loop ----------
 
 function frame(ts) {
@@ -681,6 +727,7 @@ function frame(ts) {
   ctx.fillStyle = '#0b0e14'; ctx.fillRect(0, 0, canvas.width, canvas.height);
   const k = Math.min(cw / W, ch / H);
   ctx.setTransform(dpr * k, 0, 0, dpr * k, dpr * (cw - W * k) / 2, dpr * (ch - H * k) / 2);
+  view = { k, ox: (cw - W * k) / 2, oy: (ch - H * k) / 2 };
   const t = ts / 1000;
   const busy = busyStations(now);
   drawRoads(t, busy);
@@ -697,6 +744,7 @@ function frame(ts) {
 
   if (!idx.times.length && !autoMode) tickerText = multi() ? 'No session active in the last 30 minutes.' : 'Waiting for activity…';
   updateLegend();
+  updateTip();
   if (tickerText !== shownTicker) { $('ticker').textContent = tickerText; shownTicker = tickerText; }
   $('title').textContent = multi() ? 'All active sessions' : idx.list[0] ? sessionTitle(idx.list[0]) : 'Delivery town';
   $('subtitle').textContent = multi() ? `${idx.list.length} session${idx.list.length === 1 ? '' : 's'} in town` : (idx.list[0] && idx.list[0].model) || '';
