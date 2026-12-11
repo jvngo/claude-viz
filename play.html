@@ -113,7 +113,6 @@ function useLayout(name) {
 // shortcut: a courier already standing at a door stays put while the roof grows under it (a few px per delivery), re-place it if that shows.
 const SIDE = [0, 1, -1, 2, -2];
 function doorSpot(st, slot) {
-  // shortcut: past the terrace's last row (9 wide, 12 tall) tables run off the map, add rows if that many sessions wait at once.
   if (st === STATIONS.cafe) { const tr = TERRACE; return { x: tr.x + (slot % tr.cols) * tr.dx, y: tr.y + Math.floor(slot / tr.cols) * tr.dy }; }
   if (STREET.axis === 'h') {
     const toward = Math.sign(STREET.at - st.y), row = Math.floor(slot / 5);
@@ -1042,6 +1041,12 @@ function drawTree(t) {
   ctx.restore();
 }
 
+// The cafe terrace adds rows as more sessions wait, and the map grows down to fit them.
+function growForTerrace() {
+  const last = [...couriers.values()].filter((c) => (c.job ? c.job.station : c.at) === 'cafe').reduce((n, c) => Math.max(n, c.slot), 0);
+  H = Math.max(LAYOUTS[layout].H, TERRACE.y + Math.floor(last / TERRACE.cols) * TERRACE.dy + 40);
+}
+
 const isSeated = (c) => c.at === 'cafe' && !c.job && !c.walking;
 
 // One sign over the cafe: how many sessions wait for you.
@@ -1299,6 +1304,7 @@ function frame(ts) {
   updatePlanes();
   updateEffects(dt, now);
   night = nightAt(T);
+  growForTerrace();
 
   const dpr = devicePixelRatio || 1;
   if (canvas.width !== Math.round(cw * dpr) || canvas.height !== Math.round(ch * dpr)) { canvas.width = Math.round(cw * dpr); canvas.height = Math.round(ch * dpr); }
