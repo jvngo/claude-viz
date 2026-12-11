@@ -1,0 +1,1 @@
+{ "name": "viz-town", "version": "0.1.0", "description": "This session as an animated delivery town in a pane beside the chat", "types": "./types/index.d.ts" }

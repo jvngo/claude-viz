@@ -93,14 +93,14 @@
 <script>
 const CATS = ['read', 'edit', 'bash', 'agent', 'web', 'mcp', 'other'];
 const ROW = 16, CHAT_H = 26, CTX_H = 64;
-let models = new Map(), choice = ALL, es = null, selected = null, dirty = true, follow = true;
+let models = new Map(), choice = ALL, es = null, selected = null, dirty = true, follow = true, detailKey = '';
 
 $('legend').innerHTML = CATS.map((c) => `<span><i class="${c}"></i>${c}</span>`).join('')
   + '<span><i style="background:var(--you);transform:rotate(45deg)"></i>you</span><span><i style="background:var(--text);border-radius:50%"></i>Claude replied</span>';
 
 function connect(s) {
   if (es) es.close();
-  choice = s; models = new Map(); selected = null; dirty = true;
+  choice = s; models = new Map(); selected = null; dirty = true; detailKey = '';
   $('detail').textContent = 'Click a bar or marker.';
   $('now').textContent = 'Connecting…';
   es = openStream(s, {
@@ -124,7 +124,7 @@ function render() {
   const now = Date.now();
   const multi = choice === ALL;
   // Sessions with any activity, most recent first.
-  const list = [...models.values()].filter((m) => m.last).sort((a, b) => b.last - a.last);
+  const list = [...models.values()].filter((m) => m.last && (!multi || now - m.last < ACTIVE_MS)).sort((a, b) => b.last - a.last);
   const calls = list.flatMap((m) => [...m.calls.values()].map((c) => ({ m, c })));
   const running = calls.filter(({ m, c }) => isRunning(m, c, now)).sort((a, b) => a.c.start - b.c.start);
   const lastAt = Math.max(0, ...list.map((m) => m.last));
@@ -249,18 +249,26 @@ function renderDetail(now) {
   if (!selected) return;
   const { m, kind, item } = lookup(selected);
   if (!item) return;
+  // Rebuild only when the content changes, so the panel keeps its scroll and text selection while live.
+  const key = kind === 'call' ? `${selected}|${item.result != null}|${item.end ?? ''}` : selected;
+  if (key === detailKey) {
+    if (kind === 'call') $('dstatus').textContent = callStatus(m, item, now);
+    return;
+  }
+  detailKey = key;
   const where = choice === ALL ? `${esc(sessionTitle(m))} · ` : '';
   if (kind !== 'call') {
     $('detail').innerHTML = `<div class="dim">${where}${kind === 'you' ? 'You' : 'Claude'} · ${new Date(item.t).toLocaleTimeString()}</div><pre>${esc(item.text)}</pre>`;
     return;
   }
   const c = item;
-  $('detail').innerHTML = `<div class="dim">${where}</div><div><b style="color:var(--${c.cat})">${esc(c.name)}</b> <span class="dim">· ${callStatus(m, c, now)} · ${new Date(c.start).toLocaleTimeString()}</span></div>`
+  $('detail').innerHTML = `<div class="dim">${where}</div><div><b style="color:var(--${c.cat})">${esc(c.name)}</b> <span class="dim">· <span id="dstatus">${callStatus(m, c, now)}</span> · ${new Date(c.start).toLocaleTimeString()}</span></div>`
     + `<h2 style="margin-top:12px">Input</h2><pre>${esc(JSON.stringify(c.input, null, 2))}</pre>`
     + (c.result != null ? `<h2>Result</h2><pre>${esc(c.result)}</pre>` : '');
 }
 
-$('tracks').addEventListener('click', (e) => {
+// On press, not click: a redraw between press and release would swallow the click.
+$('tracks').addEventListener('mousedown', (e) => {
   const k = e.target.dataset && e.target.dataset.k;
   if (!k) return;
   selected = k; dirty = true;

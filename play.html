@@ -105,7 +105,7 @@ const MAX_VANS = 6;
 
 const canvas = $('c'), ctx = canvas.getContext('2d');
 let models = new Map(), choice = ALL, es = null, version = 0, idx = null, idxVersion = -1;
-let mode = 'live', autoMode = true, connectedAt = 0, T = 0, prevT = null, lastFrame = performance.now();
+let mode = 'live', autoMode = true, loaded = false, T = 0, prevT = null, lastFrame = performance.now();
 let couriers = new Map(), piles = new Map(), vans = [], particles = [], floaters = [];
 let tickerText = '', shownTicker = null;
 
@@ -116,12 +116,14 @@ function resetScene() { couriers = new Map(); piles = new Map(); vans = []; part
 function connect(s) {
   if (es) es.close();
   choice = s;
-  const reset = () => { models = new Map(); version++; resetScene(); prevT = null; };
+  // Each (re)connect replays everything, so choose live or replay again once it has loaded.
+  const reset = () => { models = new Map(); version++; resetScene(); prevT = null; autoMode = true; loaded = false; };
   reset();
-  autoMode = true; connectedAt = Date.now(); tickerText = 'Loading…';
+  tickerText = 'Loading…';
   es = openStream(s, {
     onReset: reset,
     onEvent: (ev) => { applyTo(models, ev); version++; },
+    onLoaded: () => { loaded = true; },
     onError: () => { tickerText = 'Disconnected from server — reconnecting…'; },
   });
 }
@@ -136,7 +138,8 @@ function upper(arr, t, key) {
 // Sorted views over every session, rebuilt only when new events arrived.
 function buildIndex() {
   const byT = (a, b) => a - b;
-  const list = [...models.values()].filter((m) => m.last).sort((a, b) => b.last - a.last);
+  const now = Date.now();
+  const list = [...models.values()].filter((m) => m.last && (!multi() || now - m.last < ACTIVE_MS)).sort((a, b) => b.last - a.last);
   const calls = list.flatMap((m) => [...m.calls.values()].map((c) => ({ m, c })));
   const usage = list.flatMap((m) => [...m.usage.values()]).sort((a, b) => a.t - b.t);
   const outSum = [];
@@ -174,11 +177,13 @@ const who = (m) => (multi() ? `${sessionTitle(m)} · ` : '');
 // ---------- time ----------
 
 function advance(dt, now) {
-  if (autoMode && idx.times.length && now - connectedAt > 1500) {
+  if (autoMode && loaded) {
     autoMode = false;
-    if (anyLive(now)) setMode('live'); else startReplay();
+    if (anyLive(now) || !idx.times.length) setMode('live'); else startReplay();
   }
-  if (mode === 'live') { T = now - LIVE_LAG; return; }
+  if (mode === 'ended' && anyLive(now)) setMode('live');
+  // Never step back: after a replay hands over to live, hold until the clock catches up so nothing fires twice.
+  if (mode === 'live') { T = Math.max(T, now - LIVE_LAG); return; }
   if (!idx.times.length || mode === 'ended') return;
   const speed = Number($('speed').value);
   T += dt * 1000 * speed;

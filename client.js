@@ -16,13 +16,15 @@ async function fillSessions(select) {
   return list;
 }
 
+const ACTIVE_MS = 30 * 60000; // "active" in the all-sessions view: an event in the last 30 min
+
 const sessionFromValue = (v) => { if (v === ALL) return ALL; const [project, id] = v.split('/'); return { project, id }; };
 
 // The server replays every transcript on each (re)connect, so onReset must drop all models.
-function openStream(s, { onReset, onEvent, onError }) {
+function openStream(s, { onReset, onEvent, onLoaded, onError }) {
   const es = new EventSource(s === ALL ? '/events?all=1' : `/events?project=${encodeURIComponent(s.project)}&id=${encodeURIComponent(s.id)}`);
   es.onopen = onReset;
-  es.onmessage = (e) => onEvent(JSON.parse(e.data));
+  es.onmessage = (e) => { const ev = JSON.parse(e.data); if (ev.loaded) onLoaded?.(); else onEvent(ev); };
   es.onerror = onError;
   return es;
 }

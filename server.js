@@ -103,14 +103,15 @@ function follow(base, sid, send) {
         const runDir = path.join(wfDir, run);
         if (!fs.statSync(runDir).isDirectory()) continue;
         watchAgents(runDir, { workflowRun: run });
-        // The journal's "result" line is the only record that a workflow agent finished (it has no parent tool call).
+        // The journal's "result" or "failed" line is the only record that a workflow agent ended (it has no parent tool call).
         const journal = path.join(runDir, 'journal.jsonl');
         if (!tails.has(journal) && fs.existsSync(journal)) {
-          watch(journal, (o) => { if (o.type === 'result') send({ s: sid, src: o.agentId, done: true }); });
+          watch(journal, (o) => { if ((o.type === 'result' || o.type === 'failed') && o.agentId) send({ s: sid, src: o.agentId, done: true }); });
         }
       }
     }
     for (const poll of tails.values()) while (budget() && poll()) { /* read the next slice */ }
+    return budget(); // still under budget: every tail stopped because it reached the end
   };
 }
 
@@ -120,11 +121,14 @@ function stream(req, res, sessions) {
   const send = (obj) => res.write('data: ' + JSON.stringify(obj) + '\n\n');
   const budget = () => res.writableLength < BACKLOG;
   const followed = new Map();
+  let loaded = false;
   const tick = () => {
     // A file can vanish or be half-written between two calls; log it and try again on the next tick.
     try {
       for (const s of sessions()) if (!followed.has(s.id)) followed.set(s.id, follow(path.join(ROOT, s.project, s.id), s.id, send));
-      for (const poll of followed.values()) poll(budget);
+      const drained = [...followed.values()].map((poll) => poll(budget)).every(Boolean);
+      // Tell the page once the whole backlog is out, so it can choose live or replay on complete data.
+      if (drained && !loaded) { loaded = true; send({ loaded: true }); }
     } catch (e) {
       console.error(e);
     }
