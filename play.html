@@ -19,6 +19,9 @@
   button.on { border-color: #3fd68f; color: #3fd68f; }
   #scrub { width: 180px; }
   #ticker { padding: 7px 16px; border-bottom: 1px solid var(--line); font-family: ui-monospace, monospace; font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-height: 33px; }
+  #legend { display: flex; flex-wrap: wrap; gap: 6px 16px; padding: 7px 16px; border-bottom: 1px solid var(--line); font-size: 12px; }
+  #legend:empty { display: none; }
+  #legend i { display: inline-block; width: 17px; height: 17px; border-radius: 50%; margin-right: 6px; color: #0b0e14; font: 700 11px/17px system-ui; text-align: center; font-style: normal; }
   #wrap { flex: 1; position: relative; min-height: 0; }
   canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
 </style>
@@ -34,6 +37,7 @@
   <input type="range" id="scrub" min="0" max="1000" value="1000" title="Scrub through time">
 </header>
 <div id="ticker" class="dim">Connecting…</div>
+<div id="legend"></div>
 <div id="wrap"><canvas id="c"></canvas></div>
 <script src="/model.js"></script>
 <script src="/client.js"></script>
@@ -85,10 +89,10 @@ const SIDE = [0, 1, -1, 2, -2];
 function doorSpot(st, slot) {
   if (STREET.axis === 'h') {
     const toward = Math.sign(STREET.at - st.y);
-    return { x: st.dx + SIDE[slot % 5] * 34, y: st.dy + Math.floor(slot / 5) * 40 * toward };
+    return { x: st.dx + SIDE[slot % 5] * 46, y: st.dy + Math.floor(slot / 5) * 40 * toward };
   }
   const toward = Math.sign(STREET.at - st.x);
-  return { x: st.dx + Math.floor(slot / 3) * 38 * toward, y: st.dy + SIDE[slot % 3] * 44 };
+  return { x: st.dx + Math.floor(slot / 3) * 38 * toward, y: st.dy + SIDE[slot % 3] * 52 };
 }
 
 const route = (from, to, end) => [{ x: from.jx, y: from.jy }, { x: to.jx, y: to.jy }, end];
@@ -111,13 +115,20 @@ let tickerText = '', shownTicker = null;
 
 // ---------- data ----------
 
+// Each session gets a number and a colour of its own, in the order it shows up; the legend uses the same.
+let sessionMarks = new Map(), shownLegend = '';
+function sessionMark(sid) {
+  if (!sessionMarks.has(sid)) { const n = sessionMarks.size; sessionMarks.set(sid, { n: n + 1, color: SESSION_COLORS[n % SESSION_COLORS.length] }); }
+  return sessionMarks.get(sid);
+}
+
 function resetScene() { couriers = new Map(); piles = new Map(); vans = []; particles = []; floaters = []; }
 
 function connect(s) {
   if (es) es.close();
   choice = s;
   // Each (re)connect replays everything, so choose live or replay again once it has loaded.
-  const reset = () => { models = new Map(); version++; resetScene(); prevT = null; autoMode = true; loaded = false; };
+  const reset = () => { models = new Map(); sessionMarks = new Map(); version++; resetScene(); prevT = null; autoMode = true; loaded = false; };
   reset();
   tickerText = 'Loading…';
   es = openStream(s, {
@@ -225,7 +236,7 @@ function courierFor(m, l) {
     const c = {
       key, m, lane: l, main, home, at: home, slot: freeSlot(home), x: 0, y: 0, path: [], job: null, queue: [],
       carrying: 0, results: 0, alpha: main ? 1 : 0, out: false, phase: Math.random() * 6, facing: 1, walking: false,
-      color: main ? hashColor(m.sid, SESSION_COLORS) : hashColor(type, AGENT_COLORS),
+      color: main ? sessionMark(m.sid).color : hashColor(type, AGENT_COLORS),
       label: main ? (multi() ? sessionTitle(m) : 'Claude') : l.meta.description || type,
       bubble: null, sleeping: false,
     };
@@ -497,6 +508,13 @@ function drawCourier(c, t) {
   roundRect(-18, -22, 36, 30, 13); ctx.fillStyle = c.color; ctx.fill();
   ctx.fillStyle = shade(c.color, -60); roundRect(-16, -27, 32, 9, 5); ctx.fill();
   ctx.fillRect(c.facing > 0 ? 6 : -22, -22, 16, 4); // brim points where it walks
+  if (multi()) { // badge: the number of the session it works for, as in the legend
+    const mark = sessionMark(c.m.sid);
+    ctx.fillStyle = mark.color; ctx.strokeStyle = '#0b0e14'; ctx.lineWidth = 2;
+    ctx.beginPath(); ctx.arc(17, -24, 8, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+    ctx.fillStyle = '#0b0e14'; ctx.font = '700 10px system-ui'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    ctx.fillText(String(mark.n), 17, -23.5);
+  }
 
   if (c.sleeping) {
     ctx.strokeStyle = '#1b1f27'; ctx.lineWidth = 2;
@@ -526,7 +544,6 @@ function drawCourier(c, t) {
 
   ctx.globalAlpha = c.alpha;
   ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-  if (!c.main || multi()) { ctx.font = '10px system-ui'; ctx.fillStyle = c.color; ctx.fillText(clip(c.label, c.main ? 16 : 12), c.x, c.y + 26); }
   if (c.sleeping) {
     ctx.font = '600 14px system-ui'; ctx.fillStyle = '#8a93a6';
     for (let i = 0; i < 3; i++) { const p = (t * 0.6 + i / 3) % 1; ctx.globalAlpha = c.alpha * (1 - p); ctx.fillText('z', c.x + 16 + p * 16, c.y - 40 - p * 30); }
@@ -612,6 +629,36 @@ function shade(hex, amt) {
   return `rgb(${c(n >> 16)},${c((n >> 8) & 255)},${c(n & 255)})`;
 }
 
+// Labels go on busiest courier first and skip any spot already taken, so they never overprint.
+function drawLabels(list) {
+  ctx.font = '600 11px system-ui'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+  const taken = [];
+  const rank = (c) => (c.job || c.walking ? 0 : 2) + (c.main ? 0 : 1);
+  for (const c of [...list].sort((p, q) => rank(p) - rank(q))) {
+    if (c.alpha < 0.3 || (c.main && !multi())) continue;
+    const text = clip(c.label, c.main ? 18 : 14), w = ctx.measureText(text).width + 8, h = 15;
+    const spot = { x: c.x - w / 2, y: c.y + 28 - h / 2, w, h, ty: c.y + 28 };
+    if (taken.some((o) => spot.x < o.x + o.w && o.x < spot.x + spot.w && spot.y < o.y + o.h && o.y < spot.y + spot.h)) continue; // its badge and the legend still name it
+    taken.push(spot);
+    ctx.globalAlpha = c.alpha;
+    ctx.fillStyle = 'rgba(11,14,20,.8)'; ctx.fillRect(spot.x, spot.y, w, h);
+    ctx.fillStyle = c.color; ctx.fillText(text, c.x, spot.ty);
+  }
+  ctx.globalAlpha = 1;
+}
+
+// One chip per session: its number and colour, title, and what its courier is doing.
+function updateLegend() {
+  const html = !multi() ? '' : idx.list.map((m) => {
+    const { n, color } = sessionMark(m.sid);
+    const c = couriers.get(`${m.sid}/main`);
+    const agents = [...couriers.values()].filter((a) => !a.main && a.m === m && a.alpha > 0.3).length;
+    const doing = !c ? 'not out yet' : c.sleeping ? 'asleep' : c.job && c.job.call ? `→ ${STATIONS[c.job.station].name}` : c.walking ? 'heading home' : 'at HQ';
+    return `<span><i style="background:${color}">${n}</i>${esc(sessionTitle(m))} <span class="dim">· ${doing}${agents ? ` · ${agents} agent${agents > 1 ? 's' : ''} out` : ''}</span></span>`;
+  }).join('');
+  if (html !== shownLegend) { $('legend').innerHTML = html; shownLegend = html; }
+}
+
 // ---------- loop ----------
 
 function frame(ts) {
@@ -643,11 +690,13 @@ function frame(ts) {
   for (const v of vans) drawVan(v);
   const list = [...couriers.values()].sort((p, q) => p.y - q.y);
   for (const c of list) drawCourier(c, t);
+  drawLabels(list);
   drawEffects();
   for (const c of list) drawBubble(c);
   drawHud();
 
   if (!idx.times.length && !autoMode) tickerText = multi() ? 'No session active in the last 30 minutes.' : 'Waiting for activity…';
+  updateLegend();
   if (tickerText !== shownTicker) { $('ticker').textContent = tickerText; shownTicker = tickerText; }
   $('title').textContent = multi() ? 'All active sessions' : idx.list[0] ? sessionTitle(idx.list[0]) : 'Delivery town';
   $('subtitle').textContent = multi() ? `${idx.list.length} session${idx.list.length === 1 ? '' : 's'} in town` : (idx.list[0] && idx.list[0].model) || '';
