@@ -121,7 +121,7 @@ function follow(base, sid, send) {
   };
 }
 
-const INPUT_CHARS = 1000; // a tool input string longer than this (file contents, scripts) is clipped in a slim stream
+const INPUT_CHARS = 4000; // a tool input string longer than this (file contents, scripts) is clipped in a slim stream, like results
 
 // Shrinks an event to the fields model.js reads: results as their clipped text (screenshots become "[image]"),
 // no thinking, long input strings clipped, and none of the line's bookkeeping (uuids, cwd, usage details, classifier
@@ -193,7 +193,7 @@ function handle(req, res) {
     return res.end(body);
   }
   if (u.pathname === '/events' && u.searchParams.get('all') === '1') {
-    return stream(req, res, () => scanSessions().filter((s) => Date.now() - s.mtime < ACTIVE_MS));
+    return stream(req, res, () => scanSessions().filter((s) => Date.now() - s.mtime < ACTIVE_MS), true);
   }
   if (u.pathname === '/events' && u.searchParams.get('today') === '1') {
     return stream(req, res, () => scanSessions().filter((s) => s.mtime >= new Date().setHours(0, 0, 0, 0)), true);
@@ -213,4 +213,4 @@ if (require.main === module) {
   http.createServer(handle).listen(PORT, '127.0.0.1', () => console.log(`claude-viz on http://localhost:${PORT}`));
 }
 
-module.exports = { tail, NAME, slim };
+module.exports = { tail, NAME, slim, INPUT_CHARS };

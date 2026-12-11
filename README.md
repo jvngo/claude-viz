@@ -108,6 +108,9 @@ single one instead, live or finished.
   `<session>/subagents/workflows/<run>/agent-*.jsonl`. It streams new lines to
   the page over Server-Sent Events. Large files are read in slices, so a big
   backlog doesn't block the server.
+  The multi-session streams (All active sessions, Today) are slimmed: images
+  dropped and long results and inputs clipped at 4000 characters. Pick a
+  single session to get every line in full.
 - `model.js` turns those lines into sessions, lanes, tool calls, prompts,
   replies and token usage. The timeline and the tests share it.
 - `client.js` holds the helpers both pages use; `index.html` and `play.html`

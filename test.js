@@ -4,7 +4,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { createModel, apply, timeScale, stackRows, category, endOf, isRunning, laneEnd, laneRunning, isWaiting, busBursts, timelapseSpeed } = require('./model');
-const { tail, NAME, slim } = require('./server');
+const { tail, NAME, slim, INPUT_CHARS } = require('./server');
 
 const at = (s) => `2026-12-11T10:00:${String(s).padStart(2, '0')}.000Z`;
 const usage = { input_tokens: 2, cache_read_input_tokens: 1000, cache_creation_input_tokens: 500, output_tokens: 40 };
@@ -156,7 +156,7 @@ const full = createModel(), thin = createModel();
 for (const ev of fat) { apply(full, structuredClone(ev)); apply(thin, slim(structuredClone(ev))); }
 const sameParts = (x) => JSON.stringify([[...x.calls.values()].map((c) => ({ ...c, input: undefined })), x.prompts, x.replies, [...x.usage], x.waits, x.compactions, x.last]);
 assert.equal(sameParts(thin), sameParts(full));
-assert.equal(thin.calls.get('w1').input.content.length, 1001);
+assert.equal(thin.calls.get('w1').input.content.length, INPUT_CHARS + 1); // clipped, plus the ellipsis
 assert.ok(JSON.stringify(slim(structuredClone(fat[2]))).length < 5000, 'a screenshot result shrinks to its text');
 
 // Paths can't climb out of ~/.claude/projects.
