@@ -95,7 +95,8 @@ single one instead, live or finished.
 - Agents resting between tool calls sit on a tree under the Agent garage: a
   branch per workflow phase or parent agent, with a line saying whether each
   is thinking, writing or waiting.
-- Day and night follow the real sunrise and sunset (computed for Oslo).
+- Day and night follow the real sunrise and sunset, computed for Oslo; change
+  `LAT` and `LON` in `play.html` for another place.
 - Hover a building for what it is for and what happened there. **🎥 Follow**
   lets a click on a courier zoom in and follow it (Esc to stop), the bell
   turns on a delivery chime, and **⏩ Today** replays the whole day as a
