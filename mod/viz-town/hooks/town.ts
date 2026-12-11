@@ -8,21 +8,23 @@ type Carry = 'none' | 'pkg' | 'env' | 'err'
 export type Key = { t: number; p: Pt; carry: Carry; color: string }
 export type Plan = { agent: string; color: string; keys: Key[]; goneAt: number }
 
-const W = 700
-const H = 1040
-const STREET_X = 350
+// Drawn narrow on purpose: the pane is narrow, and a wider drawing is scaled down to fit it.
+const W = 400
+const H = 900
+const STREET_X = 200
+const BW = 62 // half a building's width
 const SPEED = 0.3 // town units per millisecond
 const GONE_MS = 5000 // a subagent's courier stays home this long after its last trip
 
 export const STATIONS: Record<string, { name: string; icon: string; color: string; x: number; y: number }> = {
-  read: { name: 'Library', icon: '📚', color: '#5b9cff', x: 150, y: 200 },
-  mcp: { name: 'Switchboard', icon: '📡', color: '#2fd3d3', x: 150, y: 420 },
-  edit: { name: 'Workshop', icon: '🔨', color: '#f5b83d', x: 150, y: 640 },
-  other: { name: 'Toolshed', icon: '🧰', color: '#8a93a6', x: 150, y: 860 },
-  bash: { name: 'Terminal', icon: '💻', color: '#3fd68f', x: 550, y: 220 },
-  desk: { name: 'Claude HQ', icon: '🏢', color: '#e6e9ef', x: 550, y: 440 },
-  web: { name: 'Portal', icon: '🌐', color: '#ff6fa8', x: 550, y: 660 },
-  agent: { name: 'Agent garage', icon: '🛖', color: '#b77cff', x: 550, y: 880 },
+  read: { name: 'Library', icon: '📚', color: '#5b9cff', x: 85, y: 190 },
+  mcp: { name: 'Switchboard', icon: '📡', color: '#2fd3d3', x: 85, y: 390 },
+  edit: { name: 'Workshop', icon: '🔨', color: '#f5b83d', x: 85, y: 590 },
+  other: { name: 'Toolshed', icon: '🧰', color: '#8a93a6', x: 85, y: 790 },
+  bash: { name: 'Terminal', icon: '💻', color: '#3fd68f', x: 315, y: 210 },
+  desk: { name: 'Claude HQ', icon: '🏢', color: '#e6e9ef', x: 315, y: 410 },
+  web: { name: 'Portal', icon: '🌐', color: '#ff6fa8', x: 315, y: 610 },
+  agent: { name: 'Agent garage', icon: '🛖', color: '#b77cff', x: 315, y: 810 },
 }
 const COURIERS = ['#ff8c5a', '#b77cff', '#5b9cff', '#3fd68f', '#ffd84d', '#ff6fa8', '#2fd3d3']
 
@@ -31,7 +33,7 @@ export function spot(cat: string, slot: number): Pt {
   const st = STATIONS[cat]
   const toward = st.x < STREET_X ? 1 : -1
   const n = slot % 6
-  return [st.x + toward * (100 + Math.floor(n / 3) * 30), st.y + 40 + ((n % 3) - 1) * 32]
+  return [st.x + toward * (BW + 14 + Math.floor(n / 3) * 20), st.y + 40 + ((n % 3) - 1) * 30]
 }
 
 // Walks along the side road to the street, down the street, and up the next side road.
@@ -115,21 +117,21 @@ export function draw(trips: Trip[], now: number): string {
     `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${W} ${H}" width="${W}" height="${H}" font-family="-apple-system, system-ui, sans-serif">`,
     `<rect width="${W}" height="${H}" rx="16" fill="#14161c"/>`,
     `<text x="24" y="44" font-size="22" fill="#e6e9ef">${trips.length} deliveries · ${open.length} out · ${errors} ✗</text>`,
-    `<text x="24" y="76" font-size="17" fill="#8a93a6">${last ? esc(`${last.tool} ${last.label}`.slice(0, 60)) : 'Waiting for the first delivery…'}</text>`,
-    `<rect x="${STREET_X - 26}" y="110" width="52" height="${H - 140}" rx="26" fill="#262a33"/>`,
-    `<line x1="${STREET_X}" y1="130" x2="${STREET_X}" y2="${H - 50}" stroke="#4a505c" stroke-width="3" stroke-dasharray="16 14"/>`,
+    `<text x="24" y="76" font-size="17" fill="#8a93a6">${last ? esc(`${last.tool} ${last.label}`.slice(0, 34)) : 'Waiting for the first delivery…'}</text>`,
+    `<rect x="${STREET_X - 20}" y="100" width="40" height="${H - 125}" rx="20" fill="#262a33"/>`,
+    `<line x1="${STREET_X}" y1="120" x2="${STREET_X}" y2="${H - 45}" stroke="#4a505c" stroke-width="3" stroke-dasharray="16 14"/>`,
   ]
   for (const [cat, st] of Object.entries(STATIONS)) {
     const busy = open.filter(t => t.cat === cat).length
     const left = st.x < STREET_X
     out.push(
-      `<rect x="${left ? st.x + 70 : STREET_X}" y="${st.y + 22}" width="${left ? STREET_X - st.x - 70 : st.x - 70 - STREET_X}" height="36" fill="#262a33"/>`,
-      `<polygon points="${st.x - 80},${st.y - 50} ${st.x},${st.y - 92} ${st.x + 80},${st.y - 50}" fill="${st.color}" opacity="0.85"/>`,
-      `<rect x="${st.x - 72}" y="${st.y - 50}" width="144" height="110" rx="8" fill="#1d2027" stroke="${st.color}" stroke-width="${busy ? 5 : 1.5}" stroke-opacity="${busy ? 1 : 0.5}"/>`,
+      `<rect x="${left ? st.x + BW : STREET_X}" y="${st.y + 22}" width="${left ? STREET_X - st.x - BW : st.x - BW - STREET_X}" height="36" fill="#262a33"/>`,
+      `<polygon points="${st.x - BW - 8},${st.y - 50} ${st.x},${st.y - 88} ${st.x + BW + 8},${st.y - 50}" fill="${st.color}" opacity="0.85"/>`,
+      `<rect x="${st.x - BW}" y="${st.y - 50}" width="${BW * 2}" height="110" rx="8" fill="#1d2027" stroke="${st.color}" stroke-width="${busy ? 5 : 1.5}" stroke-opacity="${busy ? 1 : 0.5}"/>`,
       `<text x="${st.x}" y="${st.y + 8}" font-size="40" text-anchor="middle">${st.icon}</text>`,
       `<text x="${st.x}" y="${st.y + 44}" font-size="15" font-weight="600" text-anchor="middle" fill="${st.color}">${esc(st.name)}</text>`,
     )
-    if (busy) out.push(`<text x="${st.x + 64}" y="${st.y - 30}" font-size="16" text-anchor="end" fill="${st.color}">×${busy}</text>`)
+    if (busy) out.push(`<text x="${st.x + BW - 6}" y="${st.y - 30}" font-size="16" text-anchor="end" fill="${st.color}">×${busy}</text>`)
   }
   for (const pl of plan(trips)) if (now < pl.goneAt) out.push(courier(pl, now))
   out.push('</svg>')
