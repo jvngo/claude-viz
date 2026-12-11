@@ -131,3 +131,7 @@ Give it a transcript to also replay real data through the model:
 ```bash
 node test.js ~/.claude/projects/<project>/<session>.jsonl
 ```
+
+## License
+
+MIT, see [LICENSE](LICENSE).
