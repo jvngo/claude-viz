@@ -22,6 +22,32 @@ argument: `node server.js 5000`.
 The server listens on 127.0.0.1 only, and answers only requests addressed to
 localhost.
 
+### Open it in every session
+
+`hooks/session-start.sh` is a Claude Code SessionStart hook. At the start of
+each new session it starts the server if it isn't running, and asks Claude to
+open `/play` in the desktop app's browser pane. Add it to your own
+`~/.claude/settings.json`, with the path to your clone:
+
+```json
+{
+  "hooks": {
+    "SessionStart": [
+      {
+        "matcher": "startup",
+        "hooks": [
+          { "type": "command", "command": "~/Development/claude-viz/hooks/session-start.sh", "timeout": 10 }
+        ]
+      }
+    ]
+  }
+}
+```
+
+The server it starts keeps running after the session ends and logs to
+`~/.claude/claude-viz.log`. Sessions without the browser pane, such as the
+terminal, only get the server.
+
 ## The pages
 
 Both pages open on **All active sessions**: every session with activity in
