@@ -7,6 +7,7 @@ const fmtNum = (n) => n >= 1e6 ? (n / 1e6).toFixed(2) + 'M' : n >= 1e3 ? (n / 1e
 const ago = (t) => fmtDur(Date.now() - t) + ' ago';
 
 const ALL = '*'; // the "all active sessions" choice
+const TODAY = 'today'; // every session written to since local midnight, slimmed by the server to fit a whole day
 
 // Fills the session <select>: all active sessions first, then each session, newest first.
 async function fillSessions(select) {
@@ -18,11 +19,12 @@ async function fillSessions(select) {
 
 const ACTIVE_MS = 30 * 60000; // "active" in the all-sessions view: an event in the last 30 min
 
-const sessionFromValue = (v) => { if (v === ALL) return ALL; const [project, id] = v.split('/'); return { project, id }; };
+const sessionFromValue = (v) => { if (v === ALL || v === TODAY) return v; const [project, id] = v.split('/'); return { project, id }; };
+const STREAMS = { [ALL]: '/events?all=1', [TODAY]: '/events?today=1' };
 
 // The server replays every transcript on each (re)connect, so onReset must drop all models.
 function openStream(s, { onReset, onEvent, onLoaded, onError }) {
-  const es = new EventSource(s === ALL ? '/events?all=1' : `/events?project=${encodeURIComponent(s.project)}&id=${encodeURIComponent(s.id)}`);
+  const es = new EventSource(STREAMS[s] || `/events?project=${encodeURIComponent(s.project)}&id=${encodeURIComponent(s.id)}`);
   es.onopen = onReset;
   es.onmessage = (e) => { const ev = JSON.parse(e.data); if (ev.loaded) onLoaded?.(); else onEvent(ev); };
   es.onerror = onError;

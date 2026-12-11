@@ -35,8 +35,11 @@
   <select id="session"></select>
   <button id="liveBtn">● Live</button>
   <button id="replayBtn">↺ Replay</button>
-  <select id="speed"><option value="1">1×</option><option value="5" selected>5×</option><option value="20">20×</option><option value="60">60×</option><option value="200">200×</option></select>
+  <button id="todayBtn" title="Replay today as a timelapse">⏩ Today</button>
+  <select id="speed"><option value="1">1×</option><option value="5" selected>5×</option><option value="20">20×</option><option value="60">60×</option><option value="200">200×</option><option id="daySpeed" hidden></option></select>
   <input type="range" id="scrub" min="0" max="1000" value="1000" title="Scrub through time">
+  <button id="followBtn" title="When on, click a courier to follow it">🎥 Follow</button>
+  <button id="chimeBtn" title="Chime when a package is delivered">🔇</button>
 </header>
 <div id="ticker" class="dim">Connecting…</div>
 <div id="legend"></div>
@@ -50,32 +53,36 @@
 // Wide layout for a big window, tall layout for a narrow side pane.
 const LAYOUTS = {
   wide: {
-    W: 1200, H: 700, street: { axis: 'h', at: 400, from: 95, to: 1170 }, mail: [95, 400],
-    desk: [600, 290], read: [190, 175], mcp: [420, 175], edit: [800, 175], other: [1020, 175],
-    bash: [250, 610], agent: [600, 610], web: [950, 610],
+    W: 1200, H: 860, street: { axis: 'h', at: 400, from: 95, to: 1170 }, mail: [95, 400],
+    // The Toolshed takes the corner under the HUD, where a building has no room to grow.
+    desk: [600, 290], other: [190, 175], mcp: [420, 175], edit: [800, 175], read: [1020, 175],
+    bash: [250, 610], agent: [600, 610], web: [880, 610], cafe: [1080, 610],
+    terrace: { x: 1022, y: 700, cols: 3, dx: 58, dy: 62 }, // the cafe's tables, in the strip under the bottom row
   },
   tall: {
-    W: 700, H: 1100, street: { axis: 'v', at: 350, from: 95, to: 1080 }, mail: [350, 95],
-    read: [150, 230], mcp: [150, 450], edit: [150, 670], other: [150, 890],
-    bash: [550, 250], desk: [550, 470], web: [550, 690], agent: [550, 910],
+    W: 700, H: 1330, street: { axis: 'v', at: 350, from: 95, to: 1230 }, mail: [350, 95],
+    read: [150, 230], mcp: [150, 450], edit: [150, 670], other: [150, 890], cafe: [150, 1110],
+    bash: [550, 230], desk: [550, 450], web: [550, 670], agent: [550, 890],
+    terrace: { x: 58, y: 1192, cols: 4, dx: 62, dy: 60 },
   },
 };
 const STATIONS = {
-  desk: { name: 'Claude HQ', icon: '🏢', color: '#e6e9ef' },
-  read: { name: 'Library', icon: '📚', color: '#5b9cff' },
-  edit: { name: 'Workshop', icon: '🔨', color: '#f5b83d' },
-  bash: { name: 'Terminal', icon: '💻', color: '#3fd68f' },
-  web: { name: 'Portal', icon: '🌐', color: '#ff6fa8' },
-  mcp: { name: 'Switchboard', icon: '📡', color: '#2fd3d3' },
-  agent: { name: 'Agent garage', icon: '🛖', color: '#b77cff' },
-  other: { name: 'Toolshed', icon: '🧰', color: '#8a93a6' },
+  desk: { name: 'Claude HQ', icon: '🏢', color: '#e6e9ef', does: 'Where each session\'s Claude works between trips. It grows with your prompts, and a moving truck calls when a session compacts its memory.' },
+  read: { name: 'Library', icon: '📚', color: '#5b9cff', does: 'Reading and searching files: Read, Grep, Glob.' },
+  edit: { name: 'Workshop', icon: '🔨', color: '#f5b83d', does: 'Changing files: Edit, Write, NotebookEdit.' },
+  bash: { name: 'Terminal', icon: '💻', color: '#3fd68f', does: 'Running shell commands: Bash.' },
+  web: { name: 'Portal', icon: '🌐', color: '#ff6fa8', does: 'The web and browsers: WebFetch, WebSearch and the browser tools.' },
+  mcp: { name: 'Switchboard', icon: '📡', color: '#2fd3d3', does: 'Connected apps and services (MCP tools), such as Jira, Figma or Gmail.' },
+  agent: { name: 'Agent garage', icon: '🛖', color: '#b77cff', does: 'Subagents and workflows: Agent, Workflow. Agent couriers live here, and workflow buses stop here.' },
+  other: { name: 'Toolshed', icon: '🧰', color: '#8a93a6', does: 'Every other tool, such as questions to you, tasks, skills and plans.' },
+  cafe: { name: 'Cafe', icon: '☕', color: '#d9a066', does: 'Where Claude sits when its turn is done and it is waiting for your reply.' },
 };
-const MAIL = { name: 'You', icon: '📬', color: '#ffd84d' };
-let W, H, STREET, layout = null;
+const MAIL = { name: 'You', icon: '📬', color: '#ffd84d', does: 'Your mailbox: the prompts you send arrive here, and Claude\'s replies come back here.' };
+let W, H, STREET, TREE, TERRACE, layout = null;
 
 function useLayout(name) {
   const L = LAYOUTS[name];
-  layout = name; W = L.W; H = L.H; STREET = L.street;
+  layout = name; W = L.W; H = L.H; STREET = L.street; TERRACE = L.terrace;
   const place = (st, [x, y]) => {
     st.x = x; st.y = y;
     // Where a courier stands: on the building's side road, just off the building, facing the street.
@@ -85,14 +92,32 @@ function useLayout(name) {
   for (const k in STATIONS) place(STATIONS[k], L[k]);
   place(MAIL, L.mail);
   MAIL.jx = MAIL.dx = MAIL.x; MAIL.jy = MAIL.dy = MAIL.y; // the mailbox sits on the street itself
+  MAIL.g = 0;
+  // How far each building may grow upward: clear of the HUD, the street, the building above, and room for its floaters.
+  const blocks = [HUD_BOX, { x0: W - 150, x1: W, y1: 58 }, { x0: 0, x1: W, y1: 45 },
+    ...(STREET.axis === 'h' ? [{ x0: 0, x1: W, y1: STREET.at + 17 }] : []),
+    ...[...Object.values(STATIONS), MAIL].map((st) => ({ x0: st.x - 68, x1: st.x + 68, y1: st.y + 32 }))];
+  for (const st of Object.values(STATIONS)) {
+    const top = st.y - 62;
+    st.cap = Math.max(0, Math.min(GROW_MAX, ...blocks.filter((b) => b.y1 <= top && b.x0 < st.x + 68 && st.x - 68 < b.x1).map((b) => top - b.y1 - 10)));
+  }
+  const g = STATIONS.agent; // the agent tree hangs in the open ground under the garage
+  TREE = name === 'wide' ? { x0: 140, x1: 1000, y0: g.y + 40, y1: H - 6 } : { x0: STREET.at + 30, x1: W - 6, y0: g.y + 40, y1: H - 6 };
+  cam = { z: 1, x: W / 2, y: H / 2 };
+  stars = Array.from({ length: 40 }, () => ({ x: Math.random() * W, y: Math.random() * H, p: Math.random() * 6 }));
 }
 
 // A courier's spot at a door: a small crowd, middle first, then either side, further rows toward the street.
+// Rows are a courier's height apart and offset by half a place, so the back row's faces show between the front row's.
+// Below the street the door is on the roof, which rises as the building grows.
+// shortcut: a courier already standing at a door stays put while the roof grows under it (a few px per delivery), re-place it if that shows.
 const SIDE = [0, 1, -1, 2, -2];
 function doorSpot(st, slot) {
+  // shortcut: past the terrace's last row (9 wide, 12 tall) tables run off the map, add rows if that many sessions wait at once.
+  if (st === STATIONS.cafe) { const tr = TERRACE; return { x: tr.x + (slot % tr.cols) * tr.dx, y: tr.y + Math.floor(slot / tr.cols) * tr.dy }; }
   if (STREET.axis === 'h') {
-    const toward = Math.sign(STREET.at - st.y);
-    return { x: st.dx + SIDE[slot % 5] * 46, y: st.dy + Math.floor(slot / 5) * 40 * toward };
+    const toward = Math.sign(STREET.at - st.y), row = Math.floor(slot / 5);
+    return { x: st.dx + SIDE[slot % 5] * 46 + (row % 2) * 23, y: st.dy - (toward < 0 ? st.g : 0) + row * 52 * toward };
   }
   const toward = Math.sign(STREET.at - st.x);
   return { x: st.dx + Math.floor(slot / 3) * 38 * toward, y: st.dy + SIDE[slot % 3] * 52 };
@@ -108,12 +133,22 @@ const SLEEP_MS = 60000; // a courier dozes off at HQ after a minute without acti
 const LIVE_LAG = 2000;
 const WALK = 230; // world units per real second
 const MAX_QUEUE = 10; // trips beyond this are delivered instantly, so a fast replay can't build an endless backlog
-const MAX_VANS = 6;
+const MAX_VANS = 6; // vans, buses and planes on screen together
+const BUS_SPEED = 380, BUS_DWELL = 500; // the bus that brings a workflow run's agents to the garage
+const PLANE_MS = 1800; // a prompt's flight from the map edge to the mailbox
+const TRIP_MS = 1400, BOUNCE_MS = 700, GATE_MS = 1500; // mishaps: a fall after a failed call, a bounce off a denied one
+const TITLE = document.title;
+const GROW_MAX = 60, GROW_PX = 10; // a building's extra height: GROW_PX per doubling of its deliveries, at most GROW_MAX
+const TRUCK_SPEED = 300, LOAD_MS = 1800, BOXES = 4; // the moving truck that comes for a compaction
+const DAY_MS = 90000; // how long the timelapse of today takes in real time
+const ZOOM = 2; // the camera's zoom on a followed courier
+const HUD_BOX = { x0: 0, x1: 215, y1: 110 }; // the HUD's top-left corner, in world units
 
 const canvas = $('c'), ctx = canvas.getContext('2d');
 let models = new Map(), choice = ALL, es = null, version = 0, idx = null, idxVersion = -1;
 let mode = 'live', autoMode = true, loaded = false, T = 0, prevT = null, lastFrame = performance.now();
-let couriers = new Map(), piles = new Map(), vans = [], particles = [], floaters = [];
+let couriers = new Map(), piles = new Map(), vans = [], particles = [], floaters = [], gates = new Map(), trucks = [], buses = [], planes = [];
+let grown = null, night = 0, stars = []; // grown: deliveries per station up to prevT, null until recounted
 let tickerText = '', shownTicker = null;
 
 // ---------- data ----------
@@ -125,11 +160,13 @@ function sessionMark(sid) {
   return sessionMarks.get(sid);
 }
 
-function resetScene() { couriers = new Map(); piles = new Map(); vans = []; particles = []; floaters = []; }
+function resetScene() { follow = null; couriers = new Map(); piles = new Map(); vans = []; particles = []; floaters = []; gates = new Map(); trucks = []; buses = []; planes = []; grown = null; }
 
 function connect(s) {
   if (es) es.close();
   choice = s;
+  $('todayBtn').classList.toggle('on', s === TODAY);
+  if (s !== TODAY && $('daySpeed').selected) $('speed').value = '5';
   // Each (re)connect replays everything, so choose live or replay again once it has loaded.
   const reset = () => { models = new Map(); sessionMarks = new Map(); version++; resetScene(); prevT = null; autoMode = true; loaded = false; };
   reset();
@@ -153,15 +190,23 @@ function upper(arr, t, key) {
 function buildIndex() {
   const byT = (a, b) => a - b;
   const now = Date.now();
-  const list = [...models.values()].filter((m) => m.last && (!multi() || now - m.last < ACTIVE_MS)).sort((a, b) => b.last - a.last);
-  const calls = list.flatMap((m) => [...m.calls.values()].map((c) => ({ m, c })));
-  const usage = list.flatMap((m) => [...m.usage.values()]).sort((a, b) => a.t - b.t);
+  // Today's sessions may go back days; the timelapse shows today only.
+  const since = choice === TODAY ? new Date().setHours(0, 0, 0, 0) : -Infinity, fresh = (t) => t >= since;
+  const list = [...models.values()].filter((m) => m.last && fresh(m.last) && (choice !== ALL || now - m.last < ACTIVE_MS)).sort((a, b) => b.last - a.last);
+  const calls = list.flatMap((m) => [...m.calls.values()].filter((c) => fresh(c.start)).map((c) => ({ m, c })));
+  const usage = list.flatMap((m) => [...m.usage.values()]).filter((u) => fresh(u.t)).sort((a, b) => a.t - b.t);
   const outSum = [];
   usage.reduce((n, u) => { outSum.push(n + u.out); return n + u.out; }, 0);
-  const laneFirst = new Map(), mainTimes = new Map();
+  const laneFirst = new Map(), mainTimes = new Map(), runs = new Map(); // runs: workflow run -> [first start, lane key] of its agents
   for (const m of list) {
     for (const l of m.lanes.values()) {
-      if (l.calls.length) laneFirst.set(`${m.sid}/${l.id}`, l.calls.reduce((a, c) => Math.min(a, c.start), Infinity));
+      if (!l.calls.length) continue;
+      const key = `${m.sid}/${l.id}`, first = l.calls.reduce((a, c) => Math.min(a, c.start), Infinity);
+      laneFirst.set(key, first);
+      if (l.id === 'main' || !l.meta.inWorkflowRun) continue;
+      const run = `${m.sid}/${l.meta.workflowRun}`;
+      if (!runs.has(run)) runs.set(run, []);
+      runs.get(run).push([first, key]);
     }
     const main = m.lanes.get('main');
     mainTimes.set(m.sid, main.calls.flatMap((c) => (c.end == null ? [c.start] : [c.start, c.end]))
@@ -171,11 +216,14 @@ function buildIndex() {
     list,
     byStart: calls.slice().sort((a, b) => a.c.start - b.c.start),
     byEnd: calls.filter(({ c }) => c.end != null).sort((a, b) => a.c.end - b.c.end),
-    prompts: list.flatMap((m) => m.prompts.map((p) => ({ m, p }))).sort((a, b) => a.p.t - b.p.t),
-    replies: list.flatMap((m) => m.replies.map((r) => ({ m, r }))).sort((a, b) => a.r.t - b.r.t),
+    prompts: list.flatMap((m) => m.prompts.filter((p) => fresh(p.t)).map((p) => ({ m, p }))).sort((a, b) => a.p.t - b.p.t),
+    replies: list.flatMap((m) => m.replies.filter((r) => fresh(r.t)).map((r) => ({ m, r }))).sort((a, b) => a.r.t - b.r.t),
+    compactions: list.flatMap((m) => m.compactions.filter((k) => fresh(k.t)).map((k) => ({ m, k }))).sort((a, b) => a.k.t - b.k.t),
+    buses: [...runs.values()].flatMap((starts) => busBursts(starts)).sort((a, b) => a.t - b.t),
     usage, outSum, laneFirst, mainTimes,
   };
-  i.times = [...i.byStart.map(({ c }) => c.start), ...i.byEnd.map(({ c }) => c.end), ...i.prompts.map(({ p }) => p.t), ...i.replies.map(({ r }) => r.t)].sort(byT);
+  i.times = [...i.byStart.map(({ c }) => c.start), ...i.byEnd.map(({ c }) => c.end), ...i.prompts.map(({ p }) => p.t), ...i.replies.map(({ r }) => r.t),
+    ...i.compactions.map(({ k }) => k.t)].sort(byT);
   i.first = i.times[0];
   i.last = Math.max(i.times[i.times.length - 1] || 0, ...list.map((m) => m.last));
   i.ctxSeries = list.length ? [...list[0].usage.values()].filter((u) => u.lane === 'main') : []; // the most recent session
@@ -185,7 +233,7 @@ function buildIndex() {
 
 const anyLive = (now) => idx.list.some((m) => isLive(m, now));
 const shortName = (n) => n.replace(/^mcp__.*?__/, '');
-const multi = () => choice === ALL;
+const multi = () => choice === ALL || choice === TODAY;
 const who = (m) => (multi() ? `${sessionTitle(m)} · ` : '');
 
 // ---------- time ----------
@@ -193,31 +241,38 @@ const who = (m) => (multi() ? `${sessionTitle(m)} · ` : '');
 function advance(dt, now) {
   if (autoMode && loaded) {
     autoMode = false;
-    if (anyLive(now) || !idx.times.length) setMode('live'); else startReplay();
+    if (idx.times.length && (choice === TODAY || !anyLive(now))) startReplay(); else setMode('live');
   }
-  if (mode === 'ended' && anyLive(now)) setMode('live');
+  if (mode === 'ended' && anyLive(now) && choice !== TODAY) setMode('live');
   // Never step back: after a replay hands over to live, hold until the clock catches up so nothing fires twice.
   if (mode === 'live') { T = Math.max(T, now - LIVE_LAG); return; }
   if (!idx.times.length || mode === 'ended') return;
   const speed = Number($('speed').value);
   T += dt * 1000 * speed;
-  // Skip idle stretches: never sit more than ~1.5 s of real time waiting for the next event.
+  // Skip idle stretches: never sit more than ~1.5 s of real time waiting for the next event,
+  // or ~6 s while a session waits for the user, so its courier gets to sit down at the cafe.
+  // The timelapse can't afford that: some session of the day nearly always waits.
   const next = idx.times[upper(idx.times, T, (x) => x)];
-  if (next !== undefined && (next - T) / speed > 1500) T = next - 700 * speed;
+  const gap = next === undefined ? 0 : (next - T) / speed;
+  if (gap > IDLE_MS) {
+    const hold = choice !== TODAY && idx.list.some((m) => isWaiting(m, T)) ? 6000 : IDLE_MS;
+    if (gap > hold) T = next - (hold - 800) * speed;
+  }
   if (T >= idx.last) {
     T = idx.last;
-    if (anyLive(now)) setMode('live');
-    else { mode = 'ended'; tickerText = '■ End of the recording — press Replay to watch again'; }
+    if (anyLive(now) && choice !== TODAY) setMode('live');
+    else mode = 'ended';
   }
 }
 
 function setMode(m) {
-  mode = m; prevT = null;
+  mode = m; prevT = null; grown = null; // recounted next frame: the switch to live comes after the backlog loaded
   $('liveBtn').classList.toggle('on', m === 'live');
   $('replayBtn').classList.toggle('on', m !== 'live');
 }
 
 function startReplay() {
+  if (choice === TODAY) { const o = $('daySpeed'), n = timelapseSpeed(idx.times, DAY_MS); o.value = n; o.textContent = `${n}×`; o.selected = true; }
   setMode('replay');
   T = idx.first - 1000;
   resetScene();
@@ -242,6 +297,7 @@ function courierFor(m, l) {
       color: main ? sessionMark(m.sid).color : hashColor(type, AGENT_COLORS),
       label: main ? (multi() ? sessionTitle(m) : 'Claude') : l.meta.description || type,
       bubble: null, sleeping: false, type,
+      bus: main ? null : buses.find((v) => v.unloadedAt == null && v.riders.has(key)) || null, // riding in, hidden until the bus lets it out
     };
     Object.assign(c, doorSpot(STATIONS[home], c.slot));
     couriers.set(key, c);
@@ -259,10 +315,11 @@ function freeSlot(station) {
 // Start the courier's next trip: deliver a package, or bring results home.
 function startJob(c) {
   const job = c.queue.shift();
-  const from = STATIONS[c.at], to = STATIONS[job.station];
+  const from = STATIONS[c.at], to = STATIONS[job.station], door = doorSpot(from, c.slot);
   c.job = job;
   c.slot = freeSlot(job.station);
   c.path = job.station === c.at ? [doorSpot(to, c.slot)] : route(from, to, doorSpot(to, c.slot));
+  if (!c.main && c.at === c.home) c.path.unshift(door); // down from its seat on the tree, back out through the garage
 }
 
 function arrive(c) {
@@ -273,9 +330,10 @@ function arrive(c) {
     c.carrying--;
     c.results++;
     dropPackage(job.station, job.m, job.call);
+    chime(job.station);
     floater(job.station, clip(`${shortName(job.call.name)}  ${summary(job.call)}`, 38), st.color);
   }
-  if (job.home) {
+  if (!job.call) { // back home, or at the cafe
     if (c.results) burst(c.x, c.y - 30, '#ffffff', 8 + Math.min(12, c.results * 2), 60);
     c.results = 0;
     if (job.leave) { c.out = true; burst(c.x, c.y, c.color, 10, 50); }
@@ -304,11 +362,16 @@ function updateCouriers(dt, now) {
       const ended = l.id !== 'main' && T > laneEnd(m, l, now) + 800;
       if (ended && !couriers.has(key)) continue; // already walked home and left
       const c = courierFor(m, l);
-      const active = l.calls.some((call) => call.start <= T && T < endOf(m, call, now));
+      c.waiting = l.id === 'main' && isWaiting(m, T);
+      // Waiting for the user beats a running call: a question to the user is a call until it is answered.
+      const active = !c.waiting && l.calls.some((call) => call.start <= T && T < endOf(m, call, now));
       const leaving = (c.job && c.job.leave) || c.queue.some((j) => j.leave);
-      if (ended && !c.out && !leaving && !active) c.queue.push({ station: c.home, home: true, leave: true });
-      // Nothing running and nothing left to deliver: head home with the results.
-      if (!ended && !active && !c.job && !c.queue.length && c.at !== c.home) c.queue.push({ station: c.home, home: true });
+      if (ended && !c.out && !leaving && !active) c.queue.push({ station: c.home, leave: true });
+      // A trip home turns toward the cafe once the turn waits for the user, from the junction it was heading for.
+      if (c.waiting && c.job && !c.job.call && c.job.station === c.home) { c.at = c.home; c.job = null; c.path = []; }
+      // Nothing running and nothing left to deliver: head home with the results, or to the cafe while the user is up.
+      const rest = c.waiting ? 'cafe' : c.home;
+      if (!ended && !active && !c.job && !c.queue.length && c.at !== rest) c.queue.push({ station: rest });
       if (l.id === 'main') {
         const times = idx.mainTimes.get(m.sid);
         const k = upper(times, T, (x) => x);
@@ -316,13 +379,16 @@ function updateCouriers(dt, now) {
       }
     }
   }
+  const ms = performance.now();
   const replayBoost = mode === 'live' ? 1 : Math.min(1.8, Math.max(1, Math.log10(Number($('speed').value))));
   for (const c of couriers.values()) {
+    if (c.bus) continue; // still on the bus
     trimQueue(c);
     if (!c.job && c.queue.length) startJob(c);
     c.alpha += ((c.out ? 0 : 1) - c.alpha) * Math.min(1, dt * 4);
     // Walk faster when trips pile up, so the courier catches up instead of falling ever further behind.
     let step = WALK * Math.min(4, 1 + c.queue.length * 0.4) * replayBoost * dt;
+    if (c.mishap && ms - c.mishap.at < c.mishap.dur) step = 0; // picks itself up before walking on
     c.walking = false;
     while (step > 0 && c.path.length) {
       const p = c.path[0], dx = p.x - c.x, dy = p.y - c.y, d = Math.hypot(dx, dy);
@@ -332,6 +398,7 @@ function updateCouriers(dt, now) {
       c.walking = true;
     }
     if (c.job && !c.path.length) arrive(c);
+    climbToSeat(c, dt);
   }
   for (const [key, c] of couriers) if (c.out && c.alpha < 0.02 && !c.queue.length && !c.job) couriers.delete(key);
 }
@@ -343,19 +410,19 @@ function each(arr, key, from, to, fn) {
 }
 
 function fire(from, to) {
+  each(idx.buses, (b) => b.t, from, to, sendBus); // first, so the burst's first agent finds its bus
   each(idx.byStart, (e) => e.c.start, from, to, ({ m, c: call }) => {
     const l = m.lanes.get(call.lane);
     const c = courierFor(m, l);
     c.out = false;
     c.carrying++;
     c.queue.push({ station: call.cat, call, m });
+    grown[call.cat]++;
     if (call.lane === 'main') tickerText = `${who(m)}▶ ${call.name}  ${summary(call)}`;
   });
-  each(idx.byEnd, (e) => e.c.end, from, to, ({ c: call }) => {
-    if (call.error) { const st = STATIONS[call.cat]; burst(st.x, st.y, '#ff5c5c', 16); }
-  });
   each(idx.prompts, (e) => e.p.t, from, to, ({ m, p }) => {
-    sendVan(MAIL, STATIONS.desk, '✉️');
+    sendPlane();
+    grown.desk++; // HQ grows with the letters it gets
     tickerText = `${who(m)}📩 You: ${clip(p.text, 200)}`;
   });
   each(idx.replies, (e) => e.r.t, from, to, ({ m, r }) => {
@@ -363,10 +430,105 @@ function fire(from, to) {
     if (c) c.bubble = { text: r.text, until: performance.now() + 4000 };
     if (r.lane === 'main') { sendVan(STATIONS.desk, MAIL, '📄'); tickerText = `${who(m)}💬 Claude: ${clip(r.text, 220)}`; }
   });
+  each(idx.compactions, (e) => e.k.t, from, to, ({ m, k }) => {
+    const tokens = `${Math.round(k.pre / 1000)}k → ${Math.round(k.post / 1000)}k tokens`;
+    sendTruck(`memory ${tokens}`);
+    tickerText = `${who(m)}🚚 Claude compacted its memory: ${tokens}`;
+  });
+}
+
+// Calls delivered to each station (and letters to HQ) up to t; fire() keeps it running from there.
+function countGrowth(t) {
+  const g = {};
+  for (const k in STATIONS) g[k] = 0;
+  for (let i = 0, n = upper(idx.byStart, t, (e) => e.c.start); i < n; i++) g[idx.byStart[i].c.cat]++;
+  g.desk += upper(idx.prompts, t, (e) => e.p.t);
+  return g;
+}
+const growth = (st, n) => Math.min(st.cap, GROW_PX * Math.log2(1 + n / 4));
+
+// A compaction: a moving truck drives in along the street, stops at HQ, loads boxes and drives off the far end.
+// shortcut: a subagent's compaction also sends the truck to HQ, give it its own stop if those turn up.
+function sendTruck(text) {
+  const [enter, exit] = streetEnds(), hq = STATIONS.desk;
+  trucks.push({ ...enter, path: [{ x: hq.jx, y: hq.jy }, exit], loadAt: null, facing: 1, text });
+}
+
+function updateTrucks(dt) {
+  const ms = performance.now();
+  for (const v of trucks) {
+    if (v.loadAt != null && ms - v.loadAt < LOAD_MS) continue;
+    // pulled up at HQ; the label outlasts the ticker at replay speed
+    if (drive(v, TRUCK_SPEED * dt) && v.loadAt == null) { v.loadAt = ms; floater('desk', v.text, '#d9a066'); }
+  }
+  trucks = trucks.filter((v) => v.path.length);
+}
+
+// Where a vehicle drives onto the street, and where it leaves it.
+const streetEnds = () => (STREET.axis === 'h' ? [{ x: -60, y: STREET.at }, { x: W + 60, y: STREET.at }] : [{ x: STREET.at, y: -60 }, { x: STREET.at, y: H + 60 }]);
+
+// Moves a vehicle toward its next waypoint; true once it got there.
+function drive(v, step) {
+  const p = v.path[0], dx = p.x - v.x, dy = p.y - v.y, d = Math.hypot(dx, dy);
+  if (Math.abs(dx) > 0.5) v.facing = Math.sign(dx);
+  if (d > step) { v.x += (dx / d) * step; v.y += (dy / d) * step; return false; }
+  v.x = p.x; v.y = p.y; v.path.shift();
+  return true;
+}
+
+const vehicles = () => vans.length + buses.length + planes.length;
+
+// A burst of a workflow run's agents: the bus stops at the garage, waits for the burst's last agent, lets them all out and drives on.
+// shortcut: riders are hidden for the whole ride (~2.5 s real, minutes of a 200x replay) and an agent that joins its burst only after
+// the bus unloaded pops up as before; speed the bus up with the replay if that looks wrong.
+function sendBus(b) {
+  if (vehicles() >= MAX_VANS) return; // its agents pop up at the garage instead
+  const [enter, exit] = streetEnds(), g = STATIONS.agent;
+  buses.push({ ...enter, path: [{ x: g.jx, y: g.jy }, exit], facing: 1, until: b.until, riders: new Set(b.keys), stopAt: null, unloadedAt: null });
+}
+
+function updateBuses(dt) {
+  const ms = performance.now();
+  for (const v of buses) {
+    if (v.stopAt != null && v.unloadedAt == null) {
+      if (T < v.until || ms - v.stopAt < BUS_DWELL) continue;
+      unloadBus(v);
+    }
+    if (v.unloadedAt != null && ms - v.unloadedAt < BUS_DWELL) continue;
+    if (drive(v, BUS_SPEED * dt) && v.stopAt == null) v.stopAt = ms;
+  }
+  buses = buses.filter((v) => v.path.length);
+}
+
+function unloadBus(v) {
+  v.unloadedAt = performance.now();
+  const out = [...couriers.values()].filter((c) => c.bus === v), h = STREET.axis === 'h';
+  out.forEach((c, i) => {
+    const off = (i - (out.length - 1) / 2) * 18; // side by side along the street
+    c.bus = null; c.x = v.x + (h ? off : 0); c.y = v.y + (h ? 0 : off); c.alpha = 0.4;
+    if (!c.job && !c.queue.length) c.path = [doorSpot(STATIONS[c.home], c.slot)];
+  });
+  burst(v.x, v.y - 10, STATIONS.agent.color, 12, 50);
+}
+
+// A prompt flies in across the sky from the far edge and drops its letter at the mailbox; the mail van takes it on to HQ.
+function sendPlane() {
+  if (vehicles() >= MAX_VANS) return;
+  const a = { x: MAIL.x < W / 2 ? W + 40 : -40, y: 40 }, c = { x: MAIL.x, y: MAIL.y - 20 };
+  planes.push({ at: performance.now(), pts: [a, { x: a.x * 0.3 + c.x * 0.7, y: Math.min(a.y, c.y) - 30 }, c] });
+}
+
+function updatePlanes() {
+  const ms = performance.now();
+  while (planes.length && ms - planes[0].at >= PLANE_MS) {
+    planes.shift();
+    burst(MAIL.x, MAIL.y - 20, '#ffd84d', 8, 40);
+    sendVan(MAIL, STATIONS.desk, '✉️');
+  }
 }
 
 function sendVan(from, to, cargo) {
-  if (vans.length >= MAX_VANS) return;
+  if (vehicles() >= MAX_VANS) return;
   vans.push({ x: from.jx, y: from.jy, path: [{ x: to.jx, y: to.jy }], cargo, facing: 1 });
 }
 
@@ -406,9 +568,27 @@ function updateEffects(dt, now) {
   // A call that never returns (interrupted, or its session stopped) leaves when its bar would end.
   const ms = performance.now();
   for (const [station, pile] of piles) {
-    for (const p of pile) if (p.doneAt == null && endOf(p.m, p.call, now) <= T) p.doneAt = ms;
+    const first = Math.max(0, pile.length - 6); // drawPiles shows the last six
+    pile.forEach((p, i) => {
+      if (p.doneAt != null || endOf(p.m, p.call, now) > T) return;
+      p.doneAt = ms;
+      if (p.call.error) mishap(station, p, STATIONS[station].x - 40 + Math.max(0, i - first) * 16);
+    });
     piles.set(station, pile.filter((p) => p.doneAt == null || ms - p.doneAt < 900));
   }
+  for (const [station, at] of gates) if (ms - at > GATE_MS) gates.delete(station);
+}
+
+// A failed call's package bursts and its courier, if still at the door, trips over it.
+// A denied call shuts the door's gate and its courier bounces off it.
+function mishap(station, p, x) {
+  const st = STATIONS[station], ms = performance.now();
+  if (p.call.denied) gates.set(station, ms);
+  else burst(x, st.y + 30, '#ff5c5c', 18, 70);
+  const c = couriers.get(`${p.m.sid}/${p.call.lane}`);
+  if (!c || c.at !== station || c.job) return;
+  const away = STREET.axis === 'h' ? [0, Math.sign(STREET.at - st.y)] : [Math.sign(STREET.at - st.x), 0];
+  c.mishap = p.call.denied ? { kind: 'bounce', at: ms, dur: BOUNCE_MS, away } : { kind: 'trip', at: ms, dur: TRIP_MS };
 }
 
 // ---------- drawing ----------
@@ -443,25 +623,33 @@ function drawRoads(t, busy) {
 }
 
 function drawBuilding(st, n, t) {
+  const g = st.g; // extra floors on top, from the deliveries so far
   if (n) {
-    const g = ctx.createRadialGradient(st.x, st.y, 10, st.x, st.y, 105);
-    g.addColorStop(0, st.color + '50'); g.addColorStop(1, st.color + '00');
-    ctx.fillStyle = g; ctx.beginPath(); ctx.arc(st.x, st.y, 105 + Math.sin(t * 4) * 5, 0, Math.PI * 2); ctx.fill();
+    const glow = ctx.createRadialGradient(st.x, st.y, 10, st.x, st.y, 105);
+    glow.addColorStop(0, st.color + '50'); glow.addColorStop(1, st.color + '00');
+    ctx.fillStyle = glow; ctx.beginPath(); ctx.arc(st.x, st.y, 105 + Math.sin(t * 4) * 5, 0, Math.PI * 2); ctx.fill();
   }
   // roof
   ctx.fillStyle = st.color + (n ? 'ff' : '88');
-  ctx.beginPath(); ctx.moveTo(st.x - 68, st.y - 36); ctx.lineTo(st.x, st.y - 62); ctx.lineTo(st.x + 68, st.y - 36); ctx.closePath(); ctx.fill();
-  roundRect(st.x - 62, st.y - 40, 124, 72, 10);
+  ctx.beginPath(); ctx.moveTo(st.x - 68, st.y - 36 - g); ctx.lineTo(st.x, st.y - 62 - g); ctx.lineTo(st.x + 68, st.y - 36 - g); ctx.closePath(); ctx.fill();
+  roundRect(st.x - 62, st.y - 40 - g, 124, 72 + g, 10);
   ctx.fillStyle = '#151a23'; ctx.fill();
   ctx.strokeStyle = st.color + (n ? 'ff' : '66'); ctx.lineWidth = 2; ctx.stroke();
+  // Windows: two beside the sign, four per extra floor; most light up at night.
+  const wins = [[-52, -12], [-38, -12], [28, -12], [42, -12]];
+  for (let f = 0; f < Math.floor((g - 4) / 16); f++) for (const wx of [-46, -20, 10, 36]) wins.push([wx, -54 - f * 16]);
+  wins.forEach(([wx, wy], i) => {
+    ctx.fillStyle = '#232a36'; ctx.fillRect(st.x + wx, st.y + wy, 10, 9);
+    if (night > 0.01 && (i * 7 + st.x) % 5 > 0) { ctx.globalAlpha = night; ctx.fillStyle = '#ffd88a'; ctx.fillRect(st.x + wx, st.y + wy, 10, 9); ctx.globalAlpha = 1; }
+  });
   ctx.font = '30px system-ui, "Apple Color Emoji"'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
   ctx.fillText(st.icon, st.x, st.y - 8 + (n ? Math.sin(t * 8) * 2 : 0));
   ctx.font = '600 11px system-ui'; ctx.fillStyle = st.color; ctx.fillText(st.name.toUpperCase(), st.x, st.y + 20);
   if (n) {
     // spinner while work is in progress
     ctx.strokeStyle = st.color; ctx.lineWidth = 3;
-    ctx.beginPath(); ctx.arc(st.x + 48, st.y - 26, 9, t * 6, t * 6 + 4.2); ctx.stroke();
-    if (n > 1) { ctx.fillStyle = st.color; ctx.font = '700 11px system-ui'; ctx.fillText('×' + n, st.x + 48, st.y - 46); }
+    ctx.beginPath(); ctx.arc(st.x + 48, st.y - 26 - g, 9, t * 6, t * 6 + 4.2); ctx.stroke();
+    if (n > 1) { ctx.fillStyle = st.color; ctx.font = '700 11px system-ui'; ctx.fillText('×' + n, st.x + 48, st.y - 46 - g); }
   }
 }
 
@@ -498,10 +686,19 @@ function drawCourier(c, t) {
   const s = c.main ? 1.1 : 0.8;
   ctx.scale(s, s);
   const swing = c.walking ? Math.sin(t * 16 + c.phase) : 0;
-  const waiting = !c.walking && !c.job && c.at !== c.home;
+  const mk = c.mishap ? (performance.now() - c.mishap.at) / c.mishap.dur : 1; // < 1 while a mishap plays
+  const seated = isSeated(c);
+  const atDoor = !c.walking && !c.job && c.at !== c.home && !seated && mk >= 1;
   const bob = c.walking ? -Math.abs(swing) * 3 : Math.sin(t * 2 + c.phase);
 
   ctx.fillStyle = 'rgba(0,0,0,.45)'; ctx.beginPath(); ctx.ellipse(0, 17, 16, 4, 0, 0, Math.PI * 2); ctx.fill();
+  if (mk < 1 && c.mishap.kind === 'trip') { // falls over sideways, lies a moment, gets up
+    const fall = Math.min(1, mk / 0.15, (1 - mk) / 0.25);
+    ctx.translate(0, 17); ctx.rotate(c.facing * fall * Math.PI / 2); ctx.translate(0, -17);
+  } else if (mk < 1) { // hops back from the gate, toward the street
+    const k = Math.sin(mk * Math.PI);
+    ctx.translate(c.mishap.away[0] * 26 * k, c.mishap.away[1] * 26 * k - 12 * k);
+  }
   ctx.fillStyle = shade(c.color, -45);
   ctx.fillRect(-10 + swing * 4, 6, 7, 11);
   ctx.fillRect(3 - swing * 4, 6, 7, 11);
@@ -530,13 +727,19 @@ function drawCourier(c, t) {
     }
   }
 
+  if (seated) { // at a cafe table, legs under it, a cup in front
+    ctx.fillStyle = '#6b4a2b'; ctx.fillRect(-3, 8, 6, 10);
+    ctx.fillStyle = STATIONS.cafe.color; ctx.beginPath(); ctx.ellipse(0, 8, 24, 5, 0, 0, Math.PI * 2); ctx.fill();
+    ctx.font = '13px system-ui, "Apple Color Emoji"'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.fillText('☕', 13, 1);
+  }
+
   // What it carries: a stack of packages going out, white result envelopes coming home.
   const loads = (c.job && c.job.call ? [c.job] : []).concat(c.queue.filter((j) => j.call)).slice(0, 4);
   loads.forEach((job, i) => drawPackage(c.facing * 2, -36 - i * 11, STATIONS[job.station].color));
-  if (!loads.length && c.results && c.job && c.job.home) {
+  if (!loads.length && c.results && c.job && !c.job.call) {
     for (let i = 0; i < Math.min(3, c.results); i++) { ctx.fillStyle = '#f4f6fa'; ctx.fillRect(-8, -38 - i * 7, 16, 6); }
   }
-  if (waiting) { // waiting at a door for the result
+  if (atDoor) { // waiting at a door for the result
     ctx.fillStyle = STATIONS[c.at].color;
     for (let i = 0; i < 3; i++) {
       ctx.globalAlpha = c.alpha * (Math.floor(t * 3) % 3 === i ? 1 : 0.3);
@@ -547,7 +750,16 @@ function drawCourier(c, t) {
 
   ctx.globalAlpha = c.alpha;
   ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-  if (c.sleeping) {
+  if (mk > 0.1 && mk < 0.8 && c.mishap.kind === 'trip') { // stars circling the fallen head
+    const s = c.main ? 1.1 : 0.8, hx = c.x + c.facing * 27 * s, hy = c.y + 17 * s - 16;
+    ctx.font = '11px system-ui'; ctx.fillStyle = '#ffd84d';
+    for (let i = 0; i < 3; i++) { const a = t * 6 + i * 2.1; ctx.fillText('★', hx + Math.cos(a) * 12, hy + Math.sin(a) * 5); }
+  }
+  if (c.waiting && !seated) { // a pulsing "!" above its head on the way to the cafe; seated guests share the cafe's sign
+    ctx.fillStyle = '#ffd84d'; ctx.beginPath(); ctx.arc(c.x, c.y - 50, 9 + Math.sin(t * 6) * 1.5, 0, Math.PI * 2); ctx.fill();
+    ctx.fillStyle = '#0b0e14'; ctx.font = '800 13px system-ui'; ctx.fillText('!', c.x, c.y - 49.5);
+  }
+  if (c.sleeping && !seated) {
     ctx.font = '600 14px system-ui'; ctx.fillStyle = '#8a93a6';
     for (let i = 0; i < 3; i++) { const p = (t * 0.6 + i / 3) % 1; ctx.globalAlpha = c.alpha * (1 - p); ctx.fillText('z', c.x + 16 + p * 16, c.y - 40 - p * 30); }
   }
@@ -570,6 +782,79 @@ function drawVan(v) {
   ctx.fillText(v.cargo, v.x - (v.vertical ? 0 : v.facing * 5), v.y - 4);
 }
 
+function drawTruck(v, ms) {
+  const hq = STATIONS.desk, k = v.loadAt == null ? 0 : (ms - v.loadAt) / 400; // a box leaves HQ every 400 ms
+  for (let i = 0; i < BOXES; i++) { // boxes in flight from HQ's door to the truck
+    const f = k - i;
+    if (f <= 0 || f >= 1) continue;
+    drawPackage(hq.dx + (v.x - hq.dx) * f, hq.dy + (v.y - 14 - hq.dy) * f - Math.sin(f * Math.PI) * 30, '#c08a52');
+  }
+  ctx.save();
+  ctx.translate(v.x, v.y);
+  if (STREET.axis === 'v') ctx.rotate(-Math.PI / 2); // the emoji faces left: point it down the street
+  else ctx.scale(-v.facing, 1);
+  ctx.fillStyle = 'rgba(0,0,0,.4)'; ctx.beginPath(); ctx.ellipse(0, 16, 28, 5, 0, 0, Math.PI * 2); ctx.fill();
+  ctx.font = '44px system-ui, "Apple Color Emoji"'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+  ctx.fillText('🚚', 0, 0);
+  for (let i = 0; i < Math.min(BOXES, Math.floor(k)); i++) drawPackage(8 - (i % 2) * 14, -22 - Math.floor(i / 2) * 12, '#c08a52');
+  ctx.restore();
+}
+
+// Night tints the bare ground only (frame() draws it before the roads), so roads, buildings, couriers, labels and the HUD keep their contrast.
+// shortcut: fixed dawn (6-8) and dusk (18-20) on every date, use real sunrise and sunset if the seasons should show.
+// shortcut: the sun is computed for Oslo, change LAT/LON if the town should follow another place.
+const LAT = 59.91, LON = 10.75, HOUR = 3600e3;
+// Sunrise and sunset (ms) on the day of t, from the standard sunrise equation.
+function sunTimes(t) {
+  const rad = Math.PI / 180, n = Math.round(t / 864e5 + 2440587.5 - 2451545 + 0.0008), j = n - LON / 360;
+  const M = (357.5291 + 0.98560028 * j) % 360, C = 1.9148 * Math.sin(M * rad) + 0.02 * Math.sin(2 * M * rad) + 0.0003 * Math.sin(3 * M * rad);
+  const L = (M + C + 282.9372) % 360, transit = 2451545 + j + 0.0053 * Math.sin(M * rad) - 0.0069 * Math.sin(2 * L * rad);
+  const dec = Math.asin(Math.sin(L * rad) * Math.sin(23.4397 * rad));
+  const cosW = (Math.sin(-0.833 * rad) - Math.sin(LAT * rad) * Math.sin(dec)) / (Math.cos(LAT * rad) * Math.cos(dec));
+  const w = Math.acos(Math.min(1, Math.max(-1, cosW))) / rad; // clamped: polar night gives no day, midnight sun no night
+  const ms = (jd) => (jd - 2440587.5) * 864e5;
+  return { rise: ms(transit - w / 360), set: ms(transit + w / 360) };
+}
+// 0 by day, 1 at night; dawn and dusk take an hour around the real sunrise and sunset.
+function nightAt(t) {
+  const { rise, set } = sunTimes(t);
+  const ramp = (a, b) => { const k = Math.min(1, Math.max(0, (t - a) / (b - a))); return k * k * (3 - 2 * k); };
+  return 1 - ramp(rise - 0.75 * HOUR, rise + 0.25 * HOUR) + ramp(set - 0.25 * HOUR, set + 0.75 * HOUR);
+}
+
+function drawBus(v) {
+  ctx.save();
+  ctx.translate(v.x, v.y);
+  if (STREET.axis === 'v') ctx.rotate(-Math.PI / 2); // the emoji faces left: point it down the street
+  else ctx.scale(-v.facing, 1);
+  ctx.fillStyle = 'rgba(0,0,0,.4)'; ctx.beginPath(); ctx.ellipse(0, 16, 26, 5, 0, 0, Math.PI * 2); ctx.fill();
+  ctx.font = '40px system-ui, "Apple Color Emoji"'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+  ctx.fillText('🚌', 0, 0);
+  ctx.restore();
+}
+
+// Along a curve from the edge to the mailbox, nose along the flight, the letter hanging below.
+function drawPlane(p, ms) {
+  const k = Math.min(1, (ms - p.at) / PLANE_MS), u = 1 - k, [a, b, c] = p.pts;
+  const x = u * u * a.x + 2 * k * u * b.x + k * k * c.x, y = u * u * a.y + 2 * k * u * b.y + k * k * c.y;
+  const dx = u * (b.x - a.x) + k * (c.x - b.x), dy = u * (b.y - a.y) + k * (c.y - b.y);
+  ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+  ctx.font = '13px system-ui, "Apple Color Emoji"'; ctx.fillText('✉️', x, y + 18);
+  ctx.save();
+  ctx.translate(x, y);
+  if (dx < 0) ctx.scale(-1, 1);
+  ctx.rotate(Math.atan2(dy, Math.abs(dx)) + Math.PI / 4); // the emoji points up and to the right
+  ctx.font = '30px system-ui, "Apple Color Emoji"'; ctx.fillText('✈️', 0, 0);
+  ctx.restore();
+}
+
+function drawStars(t) {
+  if (night < 0.01) return;
+  ctx.fillStyle = '#f4f6fa';
+  for (const s of stars) { ctx.globalAlpha = night * (0.55 + 0.45 * Math.sin(t * 2 + s.p)); ctx.fillRect(s.x, s.y, 2, 2); }
+  ctx.globalAlpha = 1;
+}
+
 function drawBubble(c) {
   if (!c.bubble || performance.now() > c.bubble.until || c.alpha < 0.3) return;
   const words = c.bubble.text.replace(/\s+/g, ' ').trim().split(' ');
@@ -590,13 +875,27 @@ function drawBubble(c) {
 }
 
 function drawEffects() {
+  const ms = performance.now();
+  ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+  for (const [station, at] of gates) {
+    // A red and white bar across the building's front, toward the street.
+    const st = STATIONS[station], h = STREET.axis === 'h', away = Math.sign(STREET.at - (h ? st.y : st.x));
+    const gx = h ? st.x : st.x + away * 66, gy = h ? st.y + (away > 0 ? 36 : -40 - st.g) : st.y;
+    ctx.globalAlpha = Math.min(1, (GATE_MS - (ms - at)) / 300);
+    ctx.save(); ctx.translate(gx, gy); if (!h) ctx.rotate(Math.PI / 2);
+    for (let i = 0; i < 6; i++) { ctx.fillStyle = i % 2 ? '#f4f6fa' : '#ff5c5c'; ctx.fillRect(-36 + i * 12, -4, 12, 8); }
+    ctx.restore();
+    ctx.font = '22px system-ui, "Apple Color Emoji"'; ctx.fillText('🚫', gx, gy);
+  }
+  ctx.globalAlpha = 1;
   for (const p of particles) { ctx.globalAlpha = 1 - p.life / p.max; ctx.fillStyle = p.color; ctx.fillRect(p.x, p.y, p.size, p.size); }
   ctx.globalAlpha = 1;
   ctx.font = '600 12px ui-monospace, monospace'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
   for (const f of floaters) {
-    const st = STATIONS[f.station], w = ctx.measureText(f.text).width;
+    const st = STATIONS[f.station], w = ctx.measureText(f.text).width, y0 = st.y - 74 - st.g;
+    const left = y0 - f.max * 18 - 6 < HUD_BOX.y1 ? HUD_BOX.x1 + 8 : 8; // a label that would rise into the HUD keeps right of it
     ctx.globalAlpha = Math.min(1, (f.max - f.life) * 1.5); ctx.fillStyle = f.color;
-    ctx.fillText(f.text, Math.min(Math.max(st.x, w / 2 + 8), W - w / 2 - 8), st.y - 74 - f.life * 18);
+    ctx.fillText(f.text, Math.min(Math.max(st.x, w / 2 + left), W - w / 2 - 8), y0 - f.life * 18);
   }
   ctx.globalAlpha = 1;
 }
@@ -624,6 +923,10 @@ function drawHud() {
   ctx.fillText(idx.times.length ? new Date(T).toLocaleTimeString() : '--:--:--', W - 24, 31);
   ctx.font = '11px system-ui'; ctx.fillStyle = '#8a93a6';
   ctx.fillText(mode === 'live' ? 'LIVE' : mode === 'ended' ? 'ENDED' : `REPLAY ${$('speed').value}×`, W - 24, 49);
+  if (choice === TODAY && mode !== 'live' && idx.times.length) { // the timelapse's clock, big enough to read at a glance
+    ctx.textAlign = 'center'; ctx.font = '700 36px ui-monospace, monospace'; ctx.fillStyle = '#e6e9ef';
+    ctx.fillText(new Date(T).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }), W / 2, 30);
+  }
 }
 
 function shade(hex, amt) {
@@ -632,20 +935,144 @@ function shade(hex, amt) {
   return `rgb(${c(n >> 16)},${c((n >> 8) & 255)},${c(n & 255)})`;
 }
 
+// ---------- agent tree ----------
+
+// Agents in town hang on a tree under the Agent garage: a branch per workflow phase, per agent that starts its own
+// agents, or for the agents Claude starts itself; one seat per agent. Resting agents sit in their seat, away ones leave it empty.
+const SEAT_W = 86, SEAT_H = 80, BRANCH_H = 34; // a seat fits a courier and its two label lines
+let tree = [];
+function layoutTree() {
+  const groups = new Map(), first = (c) => idx.laneFirst.get(c.key) || 0;
+  const agents = [...couriers.values()].filter((c) => !c.main && c.alpha > 0.02 && !c.bus).sort((a, b) => first(a) - first(b));
+  for (const c of agents) {
+    c.seat = null;
+    const meta = c.lane.meta, call = c.m.calls.get(meta.toolUseId);
+    const parent = !meta.inWorkflowRun && call && call.lane !== 'main' ? couriers.get(`${c.m.sid}/${call.lane}`) : null;
+    const key = meta.inWorkflowRun ? `${c.m.sid}/${meta.workflowRun}/${meta.workflowPhase}` : parent ? parent.key : `${c.m.sid}/main`;
+    if (!groups.has(key)) {
+      const label = meta.inWorkflowRun ? `🚌 ${meta.workflowPhase || 'workflow'}` : parent ? `↳ ${clip(parent.label, 16)}` : `🛖 ${multi() ? clip(sessionTitle(c.m), 16) : 'Claude\'s agents'}`;
+      groups.set(key, { label, color: parent ? parent.color : meta.inWorkflowRun ? c.color : sessionMark(c.m.sid).color, seats: [] });
+    }
+    groups.get(key).seats.push(c);
+  }
+  // Shelf packing: groups side by side, a new shelf when the row is full; seats past the bottom stay at the door.
+  const span = TREE.x1 - TREE.x0, maxCols = Math.max(1, Math.floor(span / SEAT_W));
+  let x = TREE.x0, y = TREE.y0, shelfH = 0, shelf = [];
+  tree = [];
+  // Slide the finished shelf under the garage, as far as the tree's ground allows.
+  const centre = () => {
+    const used = x - 10 - TREE.x0, dx = Math.min(Math.max(STATIONS.agent.x - used / 2, TREE.x0), TREE.x1 - used) - TREE.x0;
+    for (const gr of shelf) { gr.x += dx; for (const c of gr.seats) c.seat.x += dx; }
+    shelf = [];
+  };
+  for (const gr of groups.values()) {
+    const cols = Math.min(gr.seats.length, maxCols, 4), rows = Math.ceil(gr.seats.length / cols), w = cols * SEAT_W;
+    if (x + w > TREE.x1) { centre(); x = TREE.x0; y += shelfH; shelfH = 0; }
+    const fit = Math.max(0, Math.floor((TREE.y1 - y - BRANCH_H) / SEAT_H)) * cols; // seats that fit above the bottom
+    if (!fit) continue;
+    gr.x = x + w / 2; gr.y = y + 12;
+    gr.seats = gr.seats.slice(0, fit);
+    gr.seats.forEach((c, i) => { c.seat = { x: x + (i % cols) * SEAT_W + SEAT_W / 2, y: y + BRANCH_H + Math.floor(i / cols) * SEAT_H + 22 }; });
+    tree.push(gr); shelf.push(gr);
+    x += w + 10; shelfH = Math.max(shelfH, BRANCH_H + Math.min(rows, fit / cols) * SEAT_H);
+  }
+  centre();
+}
+
+// A resting agent climbs from the garage door into its seat.
+function climbToSeat(c, dt) {
+  if (c.main || c.out || c.job || c.path.length || c.at !== c.home || !c.seat) return;
+  const e = Math.min(1, dt * 3);
+  c.x += (c.seat.x - c.x) * e; c.y += (c.seat.y - c.y) * e;
+}
+
+function drawTree(t) {
+  if (!tree.length) return;
+  const g = STATIONS.agent, root = { x: g.x, y: g.y + 32 };
+  ctx.save();
+  ctx.lineCap = 'round';
+  for (const gr of tree) {
+    // branch from the garage to the group's knot
+    ctx.strokeStyle = g.color + '99'; ctx.lineWidth = 4;
+    ctx.beginPath(); ctx.moveTo(root.x, root.y); ctx.bezierCurveTo(root.x, gr.y - 10, gr.x, root.y + 4, gr.x, gr.y - 9); ctx.stroke();
+    for (const c of gr.seats) {
+      const s = c.seat, home = c.at === c.home && !c.job && !c.out, busy = home && !c.walking;
+      // twig to the seat; it carries a flowing dash while its agent works there
+      ctx.strokeStyle = gr.color + (c.out ? '33' : '88'); ctx.lineWidth = 2;
+      ctx.setLineDash(busy ? [5, 5] : []); ctx.lineDashOffset = -t * 20;
+      ctx.beginPath(); ctx.moveTo(gr.x, gr.y + 9); ctx.quadraticCurveTo(s.x, gr.y + 12, s.x, s.y - 40); ctx.stroke();
+      ctx.setLineDash([]);
+      // the perch
+      ctx.globalAlpha = c.out ? c.alpha : 1;
+      ctx.fillStyle = shade(c.color.length === 7 ? c.color : '#888888', -60); ctx.beginPath(); ctx.ellipse(s.x, s.y + 15, 22, 5, 0, 0, Math.PI * 2); ctx.fill();
+      ctx.strokeStyle = c.color; ctx.lineWidth = 1.5; ctx.setLineDash(home || c.out ? [] : [3, 3]); ctx.stroke(); ctx.setLineDash([]);
+      ctx.font = '12px system-ui'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+      if (c.out) { ctx.fillStyle = '#3fd68f'; ctx.fillText('✓', s.x, s.y + 2); }
+      else if (!home) { ctx.fillStyle = '#aab2c0'; ctx.fillText(c.job && c.job.call ? '🚚' : '🚶', s.x, s.y + 2); } // out on a trip
+      ctx.globalAlpha = 1;
+    }
+    // the knot, with the group's name
+    ctx.font = '600 10px system-ui'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    const w = ctx.measureText(gr.label).width + 14;
+    ctx.fillStyle = '#151a23'; roundRect(gr.x - w / 2, gr.y - 9, w, 18, 9); ctx.fill();
+    ctx.strokeStyle = gr.color; ctx.lineWidth = 1.5; ctx.stroke();
+    ctx.fillStyle = '#e6e9ef'; ctx.fillText(gr.label, gr.x, gr.y);
+  }
+  ctx.restore();
+}
+
+const isSeated = (c) => c.at === 'cafe' && !c.job && !c.walking;
+
+// One sign over the cafe: how many sessions wait for you.
+function drawCafeSign(t) {
+  const n = idx.list.filter((m) => isWaiting(m, T)).length;
+  if (!n) return;
+  const st = STATIONS.cafe, text = `☕ ${n} waiting for you`, y = st.y - 62 - st.g - 16;
+  ctx.font = '700 12px system-ui'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+  const w = ctx.measureText(text).width + 22, pulse = 1 + Math.sin(t * 4) * 0.04;
+  ctx.save(); ctx.translate(st.x, y); ctx.scale(pulse, pulse);
+  ctx.fillStyle = '#ffd84d'; roundRect(-w / 2, -11, w, 22, 11); ctx.fill();
+  ctx.fillStyle = '#0b0e14'; ctx.fillText(text, 0, 0.5);
+  ctx.restore();
+}
+
+const resting = (c) => !c.main && !c.out && !c.walking && !c.job && c.at === c.home;
+const secs = (ms) => { const s = Math.max(0, Math.round(ms / 1000)); return s < 60 ? `${s}s` : `${Math.floor(s / 60)}m ${s % 60}s`; };
+// What an agent resting at the garage is busy with at T, from its own lane: a call it waits on, the text it last wrote, or thinking.
+function agentDoing(c) {
+  const l = c.lane, open = l.calls.find((call) => call.start <= T && T < endOf(c.m, call, Date.now()));
+  if (open) return { short: `⏳ ${clip(shortName(open.name), 16)}`, long: `Waiting on <code>${esc(shortName(open.name))}</code> <span class="dim">${esc(clip(summary(open), 60))}</span>` };
+  let last = null; // the latest call it finished, or text it wrote, up to T
+  for (const call of l.calls) if (call.end != null && call.end <= T && (!last || call.end > last.t)) last = { t: call.end, call };
+  for (const r of c.m.replies) if (r.lane === l.id && r.t <= T && (!last || r.t >= last.t)) last = { t: r.t, text: r.text };
+  if (last && last.text) return { short: '✍️ writing', long: `Writing: <span class="dim">${esc(clip(last.text, 140))}</span>` };
+  const quiet = T - (last ? last.t : idx.laneFirst.get(c.key)), since = secs(quiet);
+  // shortcut: no line for 10 minutes means the agent was stopped (a killed workflow never marks its agents done); a real one would need the run's state.
+  if (quiet > 10 * 60e3) return { short: `💤 silent ${since}`, long: `No sign of life for ${since}: probably stopped` };
+  const after = last ? ` after <code>${esc(shortName(last.call.name))}</code> <span class="dim">${esc(clip(summary(last.call), 50))}</span>` : ', reading its task';
+  return { short: `💭 thinking ${since}`, long: `Thinking for ${since}${after}` };
+}
+// Any agent courier in one short line, for the garage's tooltip.
+const agentLine = (c) => (resting(c) ? agentDoing(c).short : c.job && c.job.call ? `🚚 ${shortName(c.job.call.name)} to the ${STATIONS[c.job.station].name}` : '🚶 on the way');
+
 // Labels go on busiest courier first and skip any spot already taken, so they never overprint.
+// An agent resting at the garage gets a second line saying what it is doing there.
 function drawLabels(list) {
   ctx.font = '600 11px system-ui'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
   const taken = [];
   const rank = (c) => (c.job || c.walking ? 0 : 2) + (c.main ? 0 : 1);
   for (const c of [...list].sort((p, q) => rank(p) - rank(q))) {
-    if (c.alpha < 0.3 || (c.main && !multi())) continue;
-    const text = clip(c.label, c.main ? 18 : 14), w = ctx.measureText(text).width + 8, h = 15;
-    const spot = { x: c.x - w / 2, y: c.y + 28 - h / 2, w, h, ty: c.y + 28 };
+    if (c.alpha < 0.3 || (c.main && !multi()) || isSeated(c)) continue; // seated guests: the badge, legend and hover name them
+    const text = clip(c.label, c.main ? 18 : 14), status = resting(c) ? agentDoing(c).short : '';
+    ctx.font = '10px system-ui'; const sw = status ? ctx.measureText(status).width + 8 : 0; ctx.font = '600 11px system-ui';
+    const w = Math.max(ctx.measureText(text).width + 8, sw), h = status ? 28 : 15;
+    const spot = { x: c.x - w / 2, y: c.y + 20.5, w, h, ty: c.y + 28 };
     if (taken.some((o) => spot.x < o.x + o.w && o.x < spot.x + spot.w && spot.y < o.y + o.h && o.y < spot.y + spot.h)) continue; // its badge and the legend still name it
     taken.push(spot);
     ctx.globalAlpha = c.alpha;
     ctx.fillStyle = 'rgba(11,14,20,.8)'; ctx.fillRect(spot.x, spot.y, w, h);
     ctx.fillStyle = c.color; ctx.fillText(text, c.x, spot.ty);
+    if (status) { ctx.font = '10px system-ui'; ctx.fillStyle = '#aab2c0'; ctx.fillText(status, c.x, spot.ty + 13); ctx.font = '600 11px system-ui'; }
   }
   ctx.globalAlpha = 1;
 }
@@ -656,7 +1083,7 @@ function updateLegend() {
     const { n, color } = sessionMark(m.sid);
     const c = couriers.get(`${m.sid}/main`);
     const agents = [...couriers.values()].filter((a) => !a.main && a.m === m && a.alpha > 0.3).length;
-    const doing = !c ? 'not out yet' : c.sleeping ? 'asleep' : c.job && c.job.call ? `→ ${STATIONS[c.job.station].name}` : c.walking ? 'heading home' : 'at HQ';
+    const doing = !c ? 'not out yet' : c.waiting ? '☕ waiting for you' : c.sleeping ? 'asleep' : c.job && c.job.call ? `→ ${STATIONS[c.job.station].name}` : c.walking ? 'heading home' : 'at HQ';
     return `<span><i style="background:${color}">${n}</i>${esc(sessionTitle(m))} <span class="dim">· ${doing}${agents ? ` · ${agents} agent${agents > 1 ? 's' : ''} out` : ''}</span></span>`;
   }).join('');
   if (html !== shownLegend) { $('legend').innerHTML = html; shownLegend = html; }
@@ -665,7 +1092,8 @@ function updateLegend() {
 // ---------- hover ----------
 
 let view = { k: 1, ox: 0, oy: 0 }, hover = null, shownTip = '';
-canvas.addEventListener('mousemove', (e) => {
+// The courier under the pointer, if any.
+function courierAt(e) {
   const r = canvas.getBoundingClientRect();
   const x = (e.clientX - r.left - view.ox) / view.k, y = (e.clientY - r.top - view.oy) / view.k;
   let best = null, bestD = 28;
@@ -673,10 +1101,49 @@ canvas.addEventListener('mousemove', (e) => {
     const d = Math.hypot(c.x - x, c.y - 8 - y); // the body sits a little above the feet
     if (c.alpha > 0.3 && d < bestD) { best = c; bestD = d; }
   }
-  hover = best && { key: best.key, x: e.clientX, y: e.clientY };
-  canvas.style.cursor = best ? 'pointer' : '';
+  return best;
+}
+// The building under the pointer, if any: its walls and roof, grown floors included.
+function stationAt(e) {
+  const r = canvas.getBoundingClientRect();
+  const x = (e.clientX - r.left - view.ox) / view.k, y = (e.clientY - r.top - view.oy) / view.k;
+  return [...Object.values(STATIONS), MAIL].find((st) => Math.abs(x - st.x) <= 68 && y >= st.y - 62 - (st.g || 0) && y <= st.y + 32);
+}
+canvas.addEventListener('mousemove', (e) => {
+  const best = courierAt(e), st = !best && stationAt(e);
+  hover = best ? { key: best.key, x: e.clientX, y: e.clientY } : st ? { st, x: e.clientX, y: e.clientY } : null;
+  canvas.style.cursor = best && followOn ? 'pointer' : '';
 });
 canvas.addEventListener('mouseleave', () => { hover = null; canvas.style.cursor = ''; });
+canvas.addEventListener('click', (e) => { if (!followOn) return; const c = courierAt(e); follow = c ? c.key : null; });
+addEventListener('keydown', (e) => { if (e.key === 'Escape') follow = null; });
+
+// ---------- camera ----------
+
+// Following a courier zooms in on it and keeps it centred; view is the one world-to-screen mapping, for drawing and for the mouse.
+let follow = null, cam = null; // follow: the followed courier's key; cam: the eased zoom and centre, in world units
+
+function updateCamera(dt, cw, ch, fit) {
+  const c = follow && couriers.get(follow);
+  if (!c || c.out) follow = null; // it left town
+  const to = follow ? { z: ZOOM, x: c.x, y: c.y - 8 } : { z: 1, x: W / 2, y: H / 2 }, e = Math.min(1, dt * 5);
+  cam.z += (to.z - cam.z) * e; cam.x += (to.x - cam.x) * e; cam.y += (to.y - cam.y) * e;
+  const k = fit * cam.z;
+  // Centre the map along a side it doesn't fill, else keep its edges on screen.
+  const place = (o, span, size) => (span <= size ? (size - span) / 2 : Math.min(0, Math.max(size - span, o)));
+  view = { k, ox: place(cw / 2 - cam.x * k, W * k, cw), oy: place(ch / 2 - cam.y * k, H * k, ch) };
+}
+
+function drawFollowHint(cw, ch) {
+  const c = follow && couriers.get(follow);
+  if (!c) return;
+  const text = `Following ${clip(c.label, 30)} · Esc`;
+  ctx.font = '600 12px system-ui'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+  const w = ctx.measureText(text).width + 20;
+  ctx.fillStyle = 'rgba(11,14,20,.85)'; roundRect(cw / 2 - w / 2, ch - 38, w, 24, 12); ctx.fill();
+  ctx.strokeStyle = c.color; ctx.lineWidth = 1; ctx.stroke();
+  ctx.fillStyle = '#e6e9ef'; ctx.fillText(text, cw / 2, ch - 26);
+}
 
 function tipHtml(c) {
   const { n, color } = sessionMark(c.m.sid);
@@ -686,24 +1153,106 @@ function tipHtml(c) {
     : `<b style="color:${c.color}">${esc(c.label)}</b><div class="dim">${esc(c.type)} for ${session}</div>`;
   const place = (key) => `the ${STATIONS[key].name}`;
   const call = c.job && c.job.call;
-  const doing = c.sleeping ? 'Asleep: no tool calls for a while'
+  const doing = c.waiting && !call ? `Waiting for you${c.sleeping ? ', dozing at the Cafe' : ''}`
+    : c.sleeping ? 'Asleep: no tool calls for a while'
     : call ? `Carrying <code>${esc(shortName(call.name))}</code> to ${place(c.job.station)}<div class="dim"><code>${esc(clip(summary(call), 70))}</code></div>`
     : !c.walking && !c.job && c.at !== c.home ? `Waiting at ${place(c.at)} for the result`
-    : c.job ? `Heading back to ${place(c.home)}` : `At ${place(c.home)}`;
+    : c.job ? `Heading back to ${place(c.home)}` : resting(c) ? agentDoing(c).long : `At ${place(c.home)}`;
   const queued = c.queue.filter((j) => j.call).length;
-  return `${head}<div style="margin-top:4px">${doing}</div>${queued ? `<div class="dim">${queued} more trip${queued > 1 ? 's' : ''} queued</div>` : ''}`;
+  const done = c.main ? '' : `<div class="dim">${c.lane.calls.filter((call) => call.start <= T).length} tool calls so far</div>`;
+  return `${head}<div style="margin-top:4px">${doing}</div>${done}${queued ? `<div class="dim">${queued} more trip${queued > 1 ? 's' : ''} queued</div>` : ''}`;
 }
 
-// Follows the hovered courier each frame, since what it does changes while the pointer rests.
+// What a building is for, and what has happened there up to T.
+function stationTipHtml(st) {
+  const head = `<b style="color:${st.color}">${st.icon} ${esc(st.name)}</b><div style="margin-top:4px">${esc(st.does)}</div>`;
+  const line = (text) => `<div class="dim" style="margin-top:4px">${text}</div>`;
+  if (st === MAIL) { const n = upper(idx.prompts, T, (e) => e.p.t); return head + line(`${n} prompt${n === 1 ? '' : 's'} sent so far`); }
+  if (st === STATIONS.cafe) {
+    const waiting = idx.list.filter((m) => isWaiting(m, T)).map((m) => esc(sessionTitle(m)));
+    return head + line(waiting.length ? `Waiting now: ${waiting.join(', ')}` : 'Nobody is waiting for you right now');
+  }
+  const key = Object.keys(STATIONS).find((k) => STATIONS[k] === st);
+  if (key === 'agent') {
+    const agents = [...couriers.values()].filter((c) => !c.main && !c.out && c.alpha > 0.3);
+    const rows = agents.slice(0, 8).map((c) => `<div><b style="color:${c.color}">${esc(clip(c.label, 28))}</b> <span class="dim">${esc(agentLine(c))}</span></div>`).join('');
+    const more = agents.length > 8 ? line(`and ${agents.length - 8} more`) : '';
+    const total = new Set(idx.byStart.slice(0, upper(idx.byStart, T, (e) => e.c.start)).filter(({ c }) => c.lane !== 'main').map(({ m, c }) => `${m.sid}/${c.lane}`)).size;
+    return head + line(`${total} agent${total === 1 ? '' : 's'} so far${agents.length ? `, ${agents.length} in town now:` : ', none in town now'}`) + (rows ? `<div style="margin-top:4px">${rows}</div>` : '') + more;
+  }
+  if (key === 'desk') {
+    const n = upper(idx.compactions, T, (e) => e.k.t);
+    return head + line(`${n} compaction${n === 1 ? '' : 's'} so far`);
+  }
+  const tools = new Map();
+  let total = 0;
+  for (let i = 0, n = upper(idx.byStart, T, (e) => e.c.start); i < n; i++) {
+    const c = idx.byStart[i].c;
+    if (c.cat !== key) continue;
+    total++;
+    tools.set(shortName(c.name), (tools.get(shortName(c.name)) || 0) + 1);
+  }
+  const waitingPkgs = (piles.get(key) || []).filter((p) => p.doneAt == null).length;
+  const top = [...tools].sort((a, b) => b[1] - a[1]).slice(0, 3).map(([name, n]) => `<code>${esc(name)}</code> ${n}`).join(', ');
+  return head + line(`${total} deliver${total === 1 ? 'y' : 'ies'} so far${waitingPkgs ? `, ${waitingPkgs} on the doorstep now` : ''}`) + (top ? line(`Most used: ${top}`) : '');
+}
+
+// Follows the hovered courier or building each frame, since what happens there changes while the pointer rests.
 function updateTip() {
-  const tip = $('tip'), c = hover && couriers.get(hover.key);
-  if (!c || c.alpha < 0.3) { tip.style.display = 'none'; shownTip = ''; return; }
-  const html = tipHtml(c);
+  const tip = $('tip'), c = hover && hover.key && couriers.get(hover.key);
+  const html = c && c.alpha >= 0.3 ? tipHtml(c) : hover && hover.st && idx ? stationTipHtml(hover.st) : null;
+  if (!html) { tip.style.display = 'none'; shownTip = ''; return; }
   if (html !== shownTip) { tip.innerHTML = html; shownTip = html; }
   tip.style.display = 'block';
   tip.style.left = Math.min(hover.x + 14, innerWidth - tip.offsetWidth - 8) + 'px';
   tip.style.top = (hover.y + 14 + tip.offsetHeight > innerHeight ? hover.y - 14 - tip.offsetHeight : hover.y + 14) + 'px';
 }
+
+// ---------- sound ----------
+
+// A soft chime per delivered package, pitched by building. Off by default; the AudioContext only exists after a click (autoplay rules).
+const NOTES = { other: 440, read: 523.25, edit: 587.33, bash: 659.25, web: 783.99, mcp: 880, agent: 1046.5 }; // a pentatonic scale
+const CHIME_GAP = 250; // ms between chimes: at most ~4 a second, the rest of a fast replay's deliveries stay silent
+let chimeOn = localStorage.getItem('claude-viz.chime') === 'on', audio = null, lastChime = 0, recent = [];
+
+function chime(station) {
+  if (!chimeOn || !audio) return;
+  const ms = performance.now();
+  recent = recent.filter((r) => ms - r < 1000);
+  recent.push(ms);
+  if (ms - lastChime < CHIME_GAP) return;
+  lastChime = ms;
+  const t = audio.currentTime, osc = audio.createOscillator(), gain = audio.createGain();
+  osc.frequency.value = NOTES[station];
+  gain.gain.setValueAtTime(0.0001, t);
+  gain.gain.exponentialRampToValueAtTime(0.12 / Math.sqrt(recent.length), t + 0.01); // quieter the busier it gets
+  gain.gain.exponentialRampToValueAtTime(0.0001, t + 0.5);
+  osc.connect(gain).connect(audio.destination);
+  osc.start(t); osc.stop(t + 0.5);
+}
+
+function wakeAudio() { if (chimeOn && !audio) audio = new AudioContext(); }
+function showChime() { $('chimeBtn').textContent = chimeOn ? '🔔' : '🔇'; $('chimeBtn').classList.toggle('on', chimeOn); }
+$('chimeBtn').onclick = () => {
+  chimeOn = !chimeOn;
+  localStorage.setItem('claude-viz.chime', chimeOn ? 'on' : 'off');
+  wakeAudio();
+  if (audio) chimeOn ? audio.resume() : audio.suspend();
+  showChime();
+};
+addEventListener('pointerdown', wakeAudio); // remembered as on after a reload: the sound starts with the first click anywhere
+showChime();
+
+// Following is opt-in: with the toggle off, clicking a courier does nothing.
+let followOn = localStorage.getItem('claude-viz.follow') === 'on';
+function showFollow() { $('followBtn').classList.toggle('on', followOn); }
+$('followBtn').onclick = () => {
+  followOn = !followOn;
+  localStorage.setItem('claude-viz.follow', followOn ? 'on' : 'off');
+  if (!followOn) follow = null;
+  showFollow();
+};
+showFollow();
 
 // ---------- loop ----------
 
@@ -714,39 +1263,61 @@ function frame(ts) {
   const cw = canvas.clientWidth, ch = canvas.clientHeight, want = ch > cw * 1.15 ? 'tall' : 'wide';
   if (want !== layout) { useLayout(want); resetScene(); prevT = null; }
   if (idxVersion !== version) { idx = buildIndex(); idxVersion = version; }
+  const wasEnded = mode === 'ended';
   advance(dt, now);
   if (prevT === null || T < prevT) prevT = T; // just (re)started or scrubbed back: no backlog of trips
-  if (idx.times.length) { fire(prevT, T); updateCouriers(dt, now); }
+  if (!grown) grown = countGrowth(prevT);
+  for (const k in STATIONS) STATIONS[k].g = growth(STATIONS[k], grown[k]); // before fire(): door spots stand on the roof as grown
+  if (idx.times.length) { fire(prevT, T); layoutTree(); updateCouriers(dt, now); }
+  // After fire(), so the last event's own ticker line doesn't hide it.
+  if (mode === 'ended' && !wasEnded) tickerText = choice === TODAY ? '■ End of today — press ● Live to go back to live' : '■ End of the recording — press Replay to watch again';
   prevT = T;
   updateVans(dt);
+  updateTrucks(dt);
+  updateBuses(dt);
+  updatePlanes();
   updateEffects(dt, now);
+  night = nightAt(T);
 
   const dpr = devicePixelRatio || 1;
   if (canvas.width !== Math.round(cw * dpr) || canvas.height !== Math.round(ch * dpr)) { canvas.width = Math.round(cw * dpr); canvas.height = Math.round(ch * dpr); }
   ctx.setTransform(1, 0, 0, 1, 0, 0);
   ctx.fillStyle = '#0b0e14'; ctx.fillRect(0, 0, canvas.width, canvas.height);
-  const k = Math.min(cw / W, ch / H);
-  ctx.setTransform(dpr * k, 0, 0, dpr * k, dpr * (cw - W * k) / 2, dpr * (ch - H * k) / 2);
-  view = { k, ox: (cw - W * k) / 2, oy: (ch - H * k) / 2 };
+  ctx.fillStyle = `rgba(16,32,110,${0.22 * night})`; ctx.fillRect(0, 0, canvas.width, canvas.height);
+  const fit = Math.min(cw / W, ch / H);
+  updateCamera(dt, cw, ch, fit);
+  ctx.setTransform(dpr * view.k, 0, 0, dpr * view.k, dpr * view.ox, dpr * view.oy);
   const t = ts / 1000;
   const busy = busyStations(now);
+  drawStars(t);
   drawRoads(t, busy);
   for (const [name, st] of Object.entries(STATIONS)) drawBuilding(st, busy.get(name) || 0, t);
   drawBuilding(MAIL, 0, t);
+  drawTree(t);
   drawPiles(t);
   for (const v of vans) drawVan(v);
+  for (const v of trucks) drawTruck(v, performance.now());
+  for (const v of buses) drawBus(v);
   const list = [...couriers.values()].sort((p, q) => p.y - q.y);
   for (const c of list) drawCourier(c, t);
   drawLabels(list);
+  drawCafeSign(t);
   drawEffects();
+  for (const p of planes) drawPlane(p, performance.now());
   for (const c of list) drawBubble(c);
+  ctx.setTransform(dpr * fit, 0, 0, dpr * fit, dpr * (cw - W * fit) / 2, dpr * (ch - H * fit) / 2); // the HUD stays put while zoomed
   drawHud();
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  drawFollowHint(cw, ch);
 
-  if (!idx.times.length && !autoMode) tickerText = multi() ? 'No session active in the last 30 minutes.' : 'Waiting for activity…';
+  if (!idx.times.length && !autoMode) tickerText = choice === TODAY ? 'No session written to today.' : multi() ? 'No session active in the last 30 minutes.' : 'Waiting for activity…';
   updateLegend();
   updateTip();
   if (tickerText !== shownTicker) { $('ticker').textContent = tickerText; shownTicker = tickerText; }
-  $('title').textContent = multi() ? 'All active sessions' : idx.list[0] ? sessionTitle(idx.list[0]) : 'Delivery town';
+  const waiting = idx.list.filter((m) => isWaiting(m, T)).length;
+  const title = waiting ? `(${waiting}) ${TITLE}` : TITLE;
+  if (document.title !== title) document.title = title;
+  $('title').textContent = choice === TODAY ? 'Today' : multi() ? 'All active sessions' : idx.list[0] ? sessionTitle(idx.list[0]) : 'Delivery town';
   $('subtitle').textContent = multi() ? `${idx.list.length} session${idx.list.length === 1 ? '' : 's'} in town` : (idx.list[0] && idx.list[0].model) || '';
   if (mode !== 'live' && idx.times.length && document.activeElement !== $('scrub')) $('scrub').value = Math.round(1000 * (T - idx.first) / Math.max(1, idx.last - idx.first));
   if (mode === 'live') $('scrub').value = 1000;
@@ -754,7 +1325,8 @@ function frame(ts) {
 }
 
 $('session').onchange = (e) => connect(sessionFromValue(e.target.value));
-$('liveBtn').onclick = () => setMode('live');
+$('liveBtn').onclick = () => { if (choice === TODAY) { $('session').value = ALL; connect(ALL); } else setMode('live'); };
+$('todayBtn').onclick = () => { $('session').value = TODAY; connect(TODAY); };
 $('replayBtn').onclick = () => { if (idx.times.length) startReplay(); };
 $('scrub').oninput = (e) => {
   if (!idx.times.length) return;
@@ -763,7 +1335,7 @@ $('scrub').oninput = (e) => {
   T = idx.first + (Number(e.target.value) / 1000) * (idx.last - idx.first);
 };
 
-(async () => { await fillSessions($('session')); connect(ALL); requestAnimationFrame(frame); })();
+(async () => { await fillSessions($('session')); $('session').add(new Option('Today (timelapse)', TODAY), 1); connect(ALL); requestAnimationFrame(frame); })();
 </script>
 </body>
 </html>

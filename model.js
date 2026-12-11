@@ -7,7 +7,11 @@ const CATEGORIES = [
   [/^(WebFetch|WebSearch)$|Browser|chrome/, 'web'],
   [/^mcp__/, 'mcp'],
 ];
+const RESULT_CHARS = 4000; // how much of a tool result a call keeps
 const FILE_TOOLS = { Read: 'read', Edit: 'edit', MultiEdit: 'edit', Write: 'edit', NotebookEdit: 'edit' };
+const ASKS_USER = new Set(['AskUserQuestion', 'ExitPlanMode']); // the turn pauses on these until their result
+// A refusal by the user, the permission system, or a PreToolUse hook; any other is_error result is a plain failure.
+const DENIED = /^The user doesn't want to proceed with this tool use|^Permission for this action was denied|^PreToolUse:\S+ hook error:[\s\S]*Blocked:/;
 
 function category(name) {
   for (const [re, c] of CATEGORIES) if (re.test(name)) return c;
@@ -25,6 +29,8 @@ function createModel() {
     usage: new Map(), // message id -> { lane, t, out, ctx }
     notified: new Map(), // tool use id -> time its background task reported done
     files: new Map(), // path -> { read, edit }
+    waits: [], // main lane waiting for the user: { from, to }, to null while still waiting
+    compactions: [], // { t, lane, trigger, pre, post }
     last: 0,
   };
 }
@@ -48,6 +54,12 @@ function apply(m, ev) {
   m.last = Math.max(m.last, t);
   const L = lane(m, ev.src);
   L.last = Math.max(L.last, t);
+  if (o.type === 'system') { // only compact_boundary lines reach the page
+    const c = o.compactMetadata;
+    m.compactions.push({ t, lane: ev.src, trigger: c.trigger, pre: c.preTokens, post: c.postTokens });
+    return;
+  }
+  const main = ev.src === 'main';
   const origin = o.origin || (o.attachment && o.attachment.origin);
   if (origin && origin.kind === 'task-notification') {
     const id = blockText(o.type === 'attachment' ? o.attachment.prompt : o.message.content).match(/<tool-use-id>([^<]+)<\/tool-use-id>/);
@@ -55,7 +67,7 @@ function apply(m, ev) {
   }
   if (o.type === 'attachment') {
     // A prompt typed while Claude is mid-turn is stored only as a queued_command attachment, never as a user line.
-    if (ev.src === 'main' && origin && origin.kind === 'human') m.prompts.push({ t, text: blockText(o.attachment.prompt) });
+    if (main && origin && origin.kind === 'human') { closeWait(m, t); m.prompts.push({ t, text: blockText(o.attachment.prompt) }); }
     return;
   }
   const content = o.message.content;
@@ -68,6 +80,9 @@ function apply(m, ev) {
     const prev = m.usage.get(msg.id);
     // Claude only sends a new message once every result is in, so calls still open here never got one (interrupted).
     if (!prev) closeOpen(L, t);
+    // Every line of a split message repeats its stop_reason, so only a new message ends a wait.
+    if (main && !prev) closeWait(m, t);
+    if (main && msg.stop_reason === 'end_turn') openWait(m, t);
     // Synthetic messages (API errors, "No response requested.") were never sent to the API and report zero usage.
     if (!msg.model.startsWith('<')) {
       m.usage.set(msg.id, {
@@ -83,6 +98,7 @@ function apply(m, ev) {
       const call = { id: b.id, lane: ev.src, name: b.name, cat: category(b.name), input: b.input, start: t, end: null, error: false, result: null };
       m.calls.set(b.id, call);
       L.calls.push(call);
+      if (main && ASKS_USER.has(b.name)) openWait(m, t);
       const kind = FILE_TOOLS[b.name];
       const file = b.input.file_path || b.input.notebook_path;
       if (kind && file) {
@@ -103,13 +119,34 @@ function apply(m, ev) {
       call.end = t;
       call.lost = false;
       call.error = !!b.is_error;
-      call.result = blockText(b.content || '').slice(0, 4000);
+      call.result = blockText(b.content || '').slice(0, RESULT_CHARS);
+      call.denied = call.error && DENIED.test(call.result);
+      if (main && ASKS_USER.has(call.name)) closeWait(m, t);
     }
+    if (main && content.some((b) => b.type === 'text' && b.text.startsWith('[Request interrupted by user'))) openWait(m, t);
   }
-  if (ev.src === 'main' && o.origin && o.origin.kind === 'human') {
+  if (main && o.origin && o.origin.kind === 'human') {
+    closeWait(m, t);
     closeOpen(L, t);
     m.prompts.push({ t, text: blockText(content) });
   }
+}
+
+function openWait(m, t) {
+  const w = m.waits[m.waits.length - 1];
+  if (!w || w.to != null) m.waits.push({ from: t, to: null });
+}
+function closeWait(m, t) {
+  const w = m.waits[m.waits.length - 1];
+  if (w && w.to == null) w.to = t;
+}
+// Scans from the newest wait, since the page mostly asks about recent times.
+function isWaiting(m, t) {
+  for (let i = m.waits.length - 1; i >= 0; i--) {
+    const w = m.waits[i];
+    if (w.from <= t) return w.to == null || t < w.to;
+  }
+  return false;
 }
 
 function closeOpen(lane, t) {
@@ -169,6 +206,33 @@ function timeScale(spans, width, gapMs = 60000, gapPx = 28) {
   return { x, gaps, active };
 }
 
+// Groups a workflow run's agents ([first start, key] each) into bursts: agents starting within BURST_MS of a burst's first
+// ride one bus. The run's first burst always comes by bus; a later one only when several agents start together.
+const BURST_MS = 5000;
+function busBursts(starts) {
+  const bursts = [];
+  for (const [t, key] of starts.slice().sort((a, b) => a[0] - b[0])) {
+    const b = bursts[bursts.length - 1];
+    if (b && t - b.t <= BURST_MS) { b.until = t; b.keys.push(key); } else bursts.push({ t, until: t, keys: [key] });
+  }
+  return bursts.filter((b, i) => i === 0 || b.keys.length > 1);
+}
+
+// Replay pacing, shared with play.html: a gap between events that would last more than IDLE_MS of real time is cut to its last
+// IDLE_MS - 800 ms.
+const IDLE_MS = 1500;
+// The replay speed that plays these sorted event times in about wallMs of real time, idle skips included.
+function timelapseSpeed(times, wallMs) {
+  const wall = (speed) => {
+    let w = 0;
+    for (let i = 1; i < times.length; i++) { const g = (times[i] - times[i - 1]) / speed; w += g > IDLE_MS ? IDLE_MS - 800 : g; }
+    return w;
+  };
+  let lo = 1, hi = 1e6; // bisect on a log scale
+  for (let i = 0; i < 30; i++) { const mid = Math.sqrt(lo * hi); if (wall(mid) > wallMs) lo = mid; else hi = mid; }
+  return Math.round(hi);
+}
+
 // Assigns each call a row inside its lane so overlapping (parallel) calls don't hide each other.
 function stackRows(calls, endAt) {
   const ends = [];
@@ -180,4 +244,4 @@ function stackRows(calls, endAt) {
   });
 }
 
-if (typeof module !== 'undefined') module.exports = { createModel, apply, category, summary, timeScale, stackRows, endOf, isRunning, isLive, laneEnd, laneRunning };
+if (typeof module !== 'undefined') module.exports = { createModel, apply, category, summary, timeScale, stackRows, endOf, isRunning, isLive, laneEnd, laneRunning, isWaiting, blockText, RESULT_CHARS, busBursts, IDLE_MS, timelapseSpeed };

@@ -84,6 +84,22 @@ single one instead, live or finished.
 - **Live** follows what happens now. **Replay** plays the history back at
   1× to 200× and skips idle stretches; the slider scrubs through time.
 - It picks a wide or tall town to fit the window.
+- When a session waits for you, its courier sits at a table on the **Cafe**
+  terrace, a sign counts the waiting sessions, and the tab title shows the
+  count.
+- Failed calls trip the courier over with a red puff; a denied call bounces it
+  off a barrier at the door.
+- Buildings grow taller with use. A moving truck calls at HQ when a session
+  compacts its context, a mail plane brings each prompt, and a bus drops off
+  a workflow's agents.
+- Agents resting between tool calls sit on a tree under the Agent garage: a
+  branch per workflow phase or parent agent, with a line saying whether each
+  is thinking, writing or waiting.
+- Day and night follow the real sunrise and sunset (computed for Oslo).
+- Hover a building for what it is for and what happened there. **🎥 Follow**
+  lets a click on a courier zoom in and follow it (Esc to stop), the bell
+  turns on a delivery chime, and **⏩ Today** replays the whole day as a
+  90-second timelapse.
 
 ## How it works
 

@@ -3,8 +3,8 @@ const assert = require('assert');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
-const { createModel, apply, timeScale, stackRows, category, endOf, isRunning, laneEnd, laneRunning } = require('./model');
-const { tail, NAME } = require('./server');
+const { createModel, apply, timeScale, stackRows, category, endOf, isRunning, laneEnd, laneRunning, isWaiting, busBursts, timelapseSpeed } = require('./model');
+const { tail, NAME, slim } = require('./server');
 
 const at = (s) => `2026-12-11T10:00:${String(s).padStart(2, '0')}.000Z`;
 const usage = { input_tokens: 2, cache_read_input_tokens: 1000, cache_creation_input_tokens: 500, output_tokens: 40 };
@@ -74,6 +74,60 @@ apply(b, { src: 'w1', done: true });
 assert.equal(laneEnd(b, wl, Date.parse(at(50))), Date.parse(at(42)));
 assert.ok(!laneRunning(b, wl, Date.parse(at(50))));
 
+// Waiting for the user: opens at end_turn, an interrupt or a question, closes at the next prompt, answer or main-lane message.
+const w = createModel();
+const ended = (s, id, content) => { const e = assistant(s, id, content); e.o.message.stop_reason = 'end_turn'; return e; };
+const prompt = (s) => ({ src: 'main', o: { type: 'user', timestamp: at(s), origin: { kind: 'human' }, message: { content: 'go' } } });
+apply(w, ended(1, 'e1', [{ type: 'text', text: 'done' }]));
+apply(w, ended(2, 'e1', [{ type: 'text', text: 'and more' }])); // same message, split over two lines
+apply(w, { src: 'x', o: { type: 'assistant', timestamp: at(3), message: { id: 's1', model: 'claude-x', usage, stop_reason: 'end_turn', content: [] } } });
+assert.deepEqual(w.waits, [{ from: Date.parse(at(1)), to: null }], 'one wait for a split message; subagents never wait');
+assert.ok(isWaiting(w, Date.parse(at(5))) && !isWaiting(w, Date.parse(at(0))));
+apply(w, prompt(6));
+assert.equal(w.waits[0].to, Date.parse(at(6)));
+assert.ok(!isWaiting(w, Date.parse(at(6))));
+apply(w, assistant(7, 'e2', [{ type: 'tool_use', id: 'q', name: 'AskUserQuestion', input: { questions: [] } }]));
+assert.ok(isWaiting(w, Date.parse(at(8))));
+apply(w, { src: 'main', o: { type: 'user', timestamp: at(9), message: { content: [{ type: 'tool_result', tool_use_id: 'q', content: 'answered' }] } } });
+assert.equal(w.waits[1].to, Date.parse(at(9)), 'a question waits until its answer');
+apply(w, assistant(10, 'e3', [{ type: 'tool_use', id: 'r', name: 'Bash', input: { command: 'rm -rf x' } }]));
+apply(w, { src: 'main', o: { type: 'user', timestamp: at(11), message: { content: [{ type: 'text', text: '[Request interrupted by user for tool use]' }] } } });
+assert.ok(isWaiting(w, Date.parse(at(12))), 'an interrupt hands the turn back');
+apply(w, { src: 'main', o: { type: 'attachment', timestamp: at(13), attachment: { type: 'queued_command', prompt: 'now', origin: { kind: 'human' } } } });
+assert.equal(w.waits[2].to, Date.parse(at(13)), 'a queued prompt ends the wait');
+apply(w, ended(14, 'e4', []));
+apply(w, assistant(15, 'e5', [])); // a later main-lane message (no prompt seen) still ends it
+assert.deepEqual(w.waits.map((x) => x.to - x.from), [5000, 2000, 2000, 1000]);
+
+// Denials are errors too, told apart from plain failures by the refusal text.
+const d = createModel();
+const denials = ["The user doesn't want to proceed with this tool use. The tool use was rejected", 'Permission for this action was denied by the classifier',
+  'PreToolUse:mcp__x-y__z hook error: [guard.sh]: Blocked: /etc', 'Exit code 1 boom'];
+denials.forEach((text, i) => {
+  apply(d, assistant(i, 'd' + i, [{ type: 'tool_use', id: 'c' + i, name: 'Bash', input: { command: 'x' } }]));
+  apply(d, { src: 'main', o: { type: 'user', timestamp: at(i), message: { content: [{ type: 'tool_result', tool_use_id: 'c' + i, is_error: true, content: [{ type: 'text', text }] }] } } });
+});
+assert.deepEqual([...d.calls.values()].map((c) => [c.error, c.denied]), [[true, true], [true, true], [true, true], [true, false]]);
+assert.equal(m.calls.get('t1').denied, false, 'a successful call is not denied');
+
+// A compaction is recorded; the summary that follows it is not a prompt.
+const k = createModel();
+apply(k, { src: 'main', o: { type: 'system', subtype: 'compact_boundary', timestamp: at(30), compactMetadata: { trigger: 'auto', preTokens: 367076, postTokens: 60411 } } });
+apply(k, { src: 'main', o: { type: 'user', timestamp: at(31), isCompactSummary: true, message: { content: 'This session is being continued...' } } });
+assert.deepEqual(k.compactions, [{ t: Date.parse(at(30)), lane: 'main', trigger: 'auto', pre: 367076, post: 60411 }]);
+assert.equal(k.prompts.length, 0);
+assert.equal(k.last, Date.parse(at(31)));
+
+// A workflow run's agents come by bus: its first burst always, a later burst only when several start together.
+const bursts = busBursts([[63000, 'e'], [0, 'a'], [2000, 'b'], [4500, 'c'], [30000, 'd'], [60000, 'f'], [61000, 'g']]);
+assert.deepEqual(bursts, [{ t: 0, until: 4500, keys: ['a', 'b', 'c'] }, { t: 60000, until: 63000, keys: ['f', 'g', 'e'] }]);
+assert.deepEqual(busBursts([[9000, 'solo']]), [{ t: 9000, until: 9000, keys: ['solo'] }], 'a run starting with one agent still gets its bus');
+
+// A timelapse speed plays the events in about the asked wall time, counting a long idle gap as 700 ms.
+const day = Array.from({ length: 500 }, (_, i) => i * 1000 + (i >= 250 ? 8 * 3600000 : 0)); // two busy stretches, an 8 h night between
+const sp = timelapseSpeed(day, 1000);
+assert.ok(sp > 1600 && sp < 1720, `speed ${sp}`); // the night is cut to 700 ms, so 498 one-second gaps get 300 ms: about 1660x
+
 // Parallel calls land on different rows; a later call reuses a free row.
 assert.deepEqual(stackRows([{ start: 0, end: 10 }, { start: 5, end: 8 }, { start: 11, end: 12 }], (c) => c.end), [0, 1, 0]);
 
@@ -87,6 +141,23 @@ const xs = [0, 5000, 10000, H / 2, H, H + 10000].map(sc.x);
 assert.deepEqual(xs, [...xs].sort((a, b) => a - b));
 assert.ok(sc.x(10000) < sc.x(H / 2) && sc.x(H / 2) < sc.x(H), 'a time inside a gap falls inside the gap');
 assert.throws(() => timeScale([], 100));
+
+// The slim (today) stream gives model.js the same results, prompts, waits and usage; only long inputs are clipped.
+const fat = [
+  { src: 'main', o: { type: 'user', timestamp: at(0), uuid: 'u', cwd: '/x', origin: { kind: 'human' }, message: { role: 'user', content: 'hi' } } },
+  { src: 'main', o: { type: 'assistant', timestamp: at(1), uuid: 'v', message: { id: 'f1', model: 'claude-x', stop_reason: 'tool_use', usage: { ...usage, server_tool_use: {} },
+    content: [{ type: 'thinking', thinking: 'x'.repeat(9000), signature: 'sig' }, { type: 'tool_use', id: 'w1', name: 'Write', input: { file_path: '/a', content: 'y'.repeat(50000) } }] } } },
+  { src: 'main', o: { type: 'user', timestamp: at(2), message: { content: [{ type: 'tool_result', tool_use_id: 'w1', is_error: true,
+    content: [{ type: 'text', text: 'PreToolUse:Write hook error: Blocked: ' + 'z'.repeat(9000) }, { type: 'image', source: { data: 'A'.repeat(500000) } }] }] } } },
+  { src: 'main', o: { type: 'system', subtype: 'compact_boundary', timestamp: at(3), compactMetadata: { trigger: 'manual', preTokens: 9, postTokens: 1 } } },
+  { src: 'main', o: { type: 'assistant', timestamp: at(4), message: { id: 'f2', model: 'claude-x', stop_reason: 'end_turn', usage, content: [{ type: 'text', text: 'done' }] } } },
+];
+const full = createModel(), thin = createModel();
+for (const ev of fat) { apply(full, structuredClone(ev)); apply(thin, slim(structuredClone(ev))); }
+const sameParts = (x) => JSON.stringify([[...x.calls.values()].map((c) => ({ ...c, input: undefined })), x.prompts, x.replies, [...x.usage], x.waits, x.compactions, x.last]);
+assert.equal(sameParts(thin), sameParts(full));
+assert.equal(thin.calls.get('w1').input.content.length, 1001);
+assert.ok(JSON.stringify(slim(structuredClone(fat[2]))).length < 5000, 'a screenshot result shrinks to its text');
 
 // Paths can't climb out of ~/.claude/projects.
 for (const bad of ['..', '.', '../x', 'a/b', '']) assert.ok(!NAME.test(bad), bad);
@@ -120,16 +191,20 @@ assert.ok(rows.every((r) => r === row.trimEnd()));
 
 // Optional: replay a real transcript and check every call is well-formed.
 if (process.argv[2]) {
-  const real = createModel();
+  const real = createModel(), realThin = createModel();
   for (const l of fs.readFileSync(process.argv[2], 'utf8').split('\n')) {
     if (!l) continue;
     const o = JSON.parse(l);
-    if (['user', 'assistant', 'custom-title'].includes(o.type) || (o.type === 'attachment' && o.attachment.type === 'queued_command')) apply(real, { src: 'main', o });
+    if (['user', 'assistant', 'custom-title'].includes(o.type) || (o.type === 'attachment' && o.attachment.type === 'queued_command')
+      || o.subtype === 'compact_boundary') { apply(realThin, slim({ src: 'main', o: structuredClone(o) })); apply(real, { src: 'main', o }); }
   }
   for (const c of real.calls.values()) {
     assert.ok(Number.isFinite(c.start), c.id);
     if (c.end != null) assert.ok(c.end >= c.start, c.id);
   }
+  assert.equal(sameParts(realThin), sameParts(real), 'the slim stream changes nothing the model keeps but inputs');
+  const errors = [...real.calls.values()].filter((c) => c.error), denied = errors.filter((c) => c.denied).length;
   console.log(`replayed: ${real.calls.size} calls, ${real.prompts.length} prompts, ${real.files.size} files, title ${JSON.stringify(real.title)}`);
+  console.log(`  ${real.waits.length} waits, ${real.compactions.length} compactions, ${errors.length} errors of which ${denied} denied`);
 }
 console.log('ok');

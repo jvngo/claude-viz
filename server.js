@@ -5,11 +5,12 @@ const http = require('http');
 const fs = require('fs');
 const path = require('path');
 const os = require('os');
+const { blockText, RESULT_CHARS } = require('./model');
 
 const ROOT = path.join(os.homedir(), '.claude', 'projects');
 const PORT = Number(process.argv[2] || 4777);
 const NAME = /^[\w-][\w.-]*$/; // a project folder or session id, never "." or ".."
-const KEEP = new Set(['user', 'assistant', 'custom-title', 'attachment']);
+const KEEP = new Set(['user', 'assistant', 'custom-title', 'attachment', 'system']);
 const PAGES = {
   '/': ['index.html', 'text/html; charset=utf-8'],
   '/play': ['play.html', 'text/html; charset=utf-8'],
@@ -79,6 +80,11 @@ function follow(base, sid, send) {
   const watchTranscript = (file, src) => watch(file, (o) => {
     if (!KEEP.has(o.type)) return;
     if (o.type === 'attachment' && o.attachment.type !== 'queued_command') return; // only queued prompts and task notifications
+    if (o.type === 'system') {
+      if (o.subtype !== 'compact_boundary') return;
+      const c = o.compactMetadata; // also holds uuid lists of every preserved message, often hundreds of KB
+      o = { type: o.type, subtype: o.subtype, timestamp: o.timestamp, compactMetadata: { trigger: c.trigger, preTokens: c.preTokens, postTokens: c.postTokens } };
+    }
     delete o.toolUseResult; // duplicate of message.content
     send({ s: sid, src, o });
   });
@@ -115,10 +121,38 @@ function follow(base, sid, send) {
   };
 }
 
+const INPUT_CHARS = 1000; // a tool input string longer than this (file contents, scripts) is clipped in a slim stream
+
+// Shrinks an event to the fields model.js reads: results as their clipped text (screenshots become "[image]"),
+// no thinking, long input strings clipped, and none of the line's bookkeeping (uuids, cwd, usage details, classifier
+// context). A whole day of sessions is ~170 MB of events without this. A field model.js starts reading must be kept here too.
+function slim(ev) {
+  if (!ev.o) return ev;
+  const { type, timestamp, origin, attachment, customTitle, subtype, compactMetadata, message } = ev.o;
+  ev.o = { type, timestamp, origin, attachment, customTitle, subtype, compactMetadata };
+  if (!message) return ev;
+  const u = message.usage;
+  ev.o.message = {
+    id: message.id,
+    model: message.model,
+    stop_reason: message.stop_reason,
+    usage: u && { input_tokens: u.input_tokens, cache_read_input_tokens: u.cache_read_input_tokens, cache_creation_input_tokens: u.cache_creation_input_tokens, output_tokens: u.output_tokens },
+    content: !Array.isArray(message.content) ? message.content : message.content.filter((b) => b.type !== 'thinking').map((b) => {
+      if (b.type === 'tool_result') return { ...b, content: blockText(b.content || '').slice(0, RESULT_CHARS) };
+      if (b.type === 'image') return { type: 'image' }; // a pasted screenshot; model.js only shows "[image]"
+      if (b.type !== 'tool_use') return b;
+      // shortcut: only top-level strings are clipped, so a huge nested input (MultiEdit edits) still goes out whole; clip deeper if one shows up big.
+      const input = Object.fromEntries(Object.entries(b.input).map(([k, v]) => [k, typeof v === 'string' && v.length > INPUT_CHARS ? v.slice(0, INPUT_CHARS) + '…' : v]));
+      return { ...b, input };
+    }),
+  };
+  return ev;
+}
+
 // sessions() lists the sessions to follow; it is asked again on every tick, so new ones join the stream.
-function stream(req, res, sessions) {
+function stream(req, res, sessions, slimmed = false) {
   res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache' });
-  const send = (obj) => res.write('data: ' + JSON.stringify(obj) + '\n\n');
+  const send = (obj) => res.write('data: ' + JSON.stringify(slimmed ? slim(obj) : obj) + '\n\n');
   const budget = () => res.writableLength < BACKLOG;
   const followed = new Map();
   let loaded = false;
@@ -161,6 +195,9 @@ function handle(req, res) {
   if (u.pathname === '/events' && u.searchParams.get('all') === '1') {
     return stream(req, res, () => scanSessions().filter((s) => Date.now() - s.mtime < ACTIVE_MS));
   }
+  if (u.pathname === '/events' && u.searchParams.get('today') === '1') {
+    return stream(req, res, () => scanSessions().filter((s) => s.mtime >= new Date().setHours(0, 0, 0, 0)), true);
+  }
   if (u.pathname === '/events') {
     const project = u.searchParams.get('project') || '';
     const id = u.searchParams.get('id') || '';
@@ -176,4 +213,4 @@ if (require.main === module) {
   http.createServer(handle).listen(PORT, '127.0.0.1', () => console.log(`claude-viz on http://localhost:${PORT}`));
 }
 
-module.exports = { tail, NAME };
+module.exports = { tail, NAME, slim };
