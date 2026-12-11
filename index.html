@@ -115,9 +115,9 @@ $('zoom').oninput = () => { dirty = true; };
 $('scroll').onscroll = () => { const el = $('scroll'); follow = el.scrollLeft + el.clientWidth >= el.scrollWidth - 4; };
 
 function laneLabel(m, l, now) {
-  if (l.id === 'main') return { name: 'Main', sub: m.model || '' };
+  if (l.id === 'main') return { name: 'Main', kind: 'Main conversation', sub: m.model || '' };
   const kind = l.meta.inWorkflowRun ? `workflow · ${l.meta.workflowPhase || l.meta.workflowRun}` : l.meta.agentType || 'agent';
-  return { name: l.meta.description || l.id, sub: `${kind}${laneRunning(m, l, now) ? ' · running' : ''}` };
+  return { name: l.meta.description || l.id, kind, sub: `${kind}${laneRunning(m, l, now) ? ' · running' : ''}` };
 }
 
 function render() {
@@ -172,8 +172,8 @@ function render() {
     const key = (k) => `${m.sid}|${k}`;
     const sel = (k) => (selected === key(k) ? ' sel' : '');
     labels += multi
-      ? `<div style="height:${CHAT_H + 8}px;background:var(--panel)"><span class="name"><b>${esc(sessionTitle(m))}</b></span></div>`
-      : `<div style="height:${CHAT_H}px"><span class="name">Chat</span></div>`;
+      ? `<div data-lane="${m.sid}|" style="height:${CHAT_H + 8}px;background:var(--panel)"><span class="name"><b>${esc(sessionTitle(m))}</b></span></div>`
+      : `<div data-lane="${m.sid}|" style="height:${CHAT_H}px"><span class="name">Chat</span></div>`;
     tracks += `<div class="row" style="height:${multi ? CHAT_H + 8 : CHAT_H}px${multi ? ';background:var(--panel)' : ''}">`
       + m.prompts.map((p, i) => `<div class="mark you${sel('p' + i)}" data-k="${key('p' + i)}" style="left:${x(p.t)}px"></div>`).join('')
       + m.replies.map((r, i) => (r.lane === 'main' ? `<div class="mark said${sel('r' + i)}" data-k="${key('r' + i)}" style="left:${x(r.t)}px"></div>` : '')).join('')
@@ -183,7 +183,7 @@ function render() {
       const rows = stackRows(l.calls, (c) => endOf(m, c, now));
       const h = Math.max(1, Math.max(0, ...rows) + 1) * ROW + 8;
       const lab = laneLabel(m, l, now);
-      labels += `<div style="height:${h}px"><span class="name">${esc(lab.name)}</span><span class="sub">${esc(lab.sub)}</span></div>`;
+      labels += `<div data-lane="${m.sid}|${l.id}" style="height:${h}px"><span class="name">${esc(lab.name)}</span><span class="sub">${esc(lab.sub)}</span></div>`;
       tracks += `<div class="row" style="height:${h}px">` + l.calls.map((c, i) => {
         const left = x(c.start), w = x(endOf(m, c, now)) - left;
         const cls = `bar ${c.cat}${isRunning(m, c, now) ? ' run' : ''}${c.lost || c.end == null ? ' lost' : ''}${c.error ? ' err' : ''}${sel(c.id)}`;
@@ -281,11 +281,55 @@ $('tracks').addEventListener('mousemove', (e) => {
   tip.innerHTML = kind === 'call'
     ? `<b style="color:var(--${item.cat})">${esc(item.name)}</b> <span class="dim">${callStatus(m, item, Date.now())}</span><code>${esc(summary(item))}</code>`
     : `<b>${kind === 'you' ? 'You' : 'Claude'}</b><code>${esc(item.text.replace(/\s+/g, ' ').slice(0, 120))}</code>`;
-  tip.style.display = 'block';
-  tip.style.left = Math.min(e.clientX + 14, innerWidth - 440) + 'px';
-  tip.style.top = e.clientY + 14 + 'px';
+  showTip(e);
 });
 $('tracks').addEventListener('mouseleave', () => { $('tip').style.display = 'none'; });
+
+function showTip(e) {
+  const tip = $('tip');
+  tip.style.display = 'block';
+  tip.style.left = Math.min(e.clientX + 14, innerWidth - 440) + 'px';
+  tip.style.top = (e.clientY + 14 + tip.offsetHeight > innerHeight ? e.clientY - 14 - tip.offsetHeight : e.clientY + 14) + 'px';
+}
+
+function toolCounts(calls) {
+  const n = new Map();
+  for (const c of calls) n.set(c.name, (n.get(c.name) || 0) + 1);
+  return [...n].sort((a, b) => b[1] - a[1]).slice(0, 4).map(([name, k]) => `${esc(name.replace(/^mcp__.*?__/, ''))} ×${k}`).join(', ');
+}
+
+function laneTip(m, l, now) {
+  const lab = laneLabel(m, l, now), calls = l.calls, last = calls[calls.length - 1];
+  const errors = calls.filter((c) => c.error).length;
+  const out = [...m.usage.values()].filter((u) => u.lane === l.id).reduce((s, u) => s + u.out, 0);
+  const end = l.id === 'main' ? m.last : laneEnd(m, l, now); // the main lane has no meta, and ends with the session
+  const state = l.id === 'main' ? `Last activity ${ago(end)}`
+    : laneRunning(m, l, now) ? `Running for ${fmtDur(now - calls[0].start)}` : `Finished ${ago(end)}, ran ${fmtDur(end - calls[0].start)}`;
+  return `<b>${esc(lab.name)}</b><div class="dim">${esc(lab.kind)}${choice === ALL ? ` · ${esc(sessionTitle(m))}` : ''}</div>`
+    + `<div style="margin-top:4px">${state}</div>`
+    + `<div>${calls.length} tool call${calls.length === 1 ? '' : 's'}${errors ? ` · ${errors} error${errors === 1 ? '' : 's'}` : ''} · ${fmtNum(out)} output tokens</div>`
+    + (calls.length ? `<div class="dim">${toolCounts(calls)}</div>` : '')
+    + (last ? `<div class="dim" style="margin-top:4px">Last: ${esc(last.name)} · ${ago(last.start)}</div><code>${esc(summary(last))}</code>` : '');
+}
+
+function sessionTip(m) {
+  const calls = [...m.calls.values()], errors = calls.filter((c) => c.error).length;
+  const agents = [...m.lanes.values()].filter((l) => l.id !== 'main' && l.calls.length).length;
+  return `<b>${esc(sessionTitle(m))}</b><div class="dim">${esc(m.model || '')}</div>`
+    + `<div style="margin-top:4px">${m.prompts.length} prompt${m.prompts.length === 1 ? '' : 's'} · ${calls.length} tool calls${errors ? ` · ${errors} errors` : ''}</div>`
+    + `<div>${agents} subagent and workflow lane${agents === 1 ? '' : 's'}</div>`
+    + `<div class="dim">Last activity ${ago(m.last)}</div>`;
+}
+
+$('labels').addEventListener('mousemove', (e) => {
+  const el = e.target.closest('[data-lane]'), tip = $('tip');
+  const [sid, lane] = el ? el.dataset.lane.split('|') : [];
+  const m = models.get(sid), l = m && lane && m.lanes.get(lane);
+  if (!m || (lane && !l)) { tip.style.display = 'none'; return; }
+  tip.innerHTML = l ? laneTip(m, l, Date.now()) : sessionTip(m);
+  showTip(e);
+});
+$('labels').addEventListener('mouseleave', () => { $('tip').style.display = 'none'; });
 
 // Redraw when data changed, and every second while anything is live so running bars grow.
 setInterval(() => { if ([...models.values()].some((m) => isLive(m, Date.now()))) dirty = true; }, 1000);
